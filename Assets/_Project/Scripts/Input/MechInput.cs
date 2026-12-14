@@ -49,6 +49,16 @@ namespace IronRequiem
         public static Vector2 BoostCenter => new Vector2(Screen.width - Screen.height * 0.45f, Screen.height * 0.13f);
         public static float BoostRadius => Screen.height * 0.085f;
 
+        // Play mode starts without a domain reload, so clear input state from the last run.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics()
+        {
+            Reset();
+            polledFrame = -1;
+            TouchMode = false;
+            touches.Clear();
+        }
+
         public static void Reset()
         {
             MoveStick.Finger = lookFinger = fireFinger = boostFinger = -1;

@@ -12,6 +12,10 @@ namespace IronRequiem
     {
         public static GameManager Instance { get; private set; }
 
+        // Play mode starts without a domain reload: drop the last run's instance.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics() => Instance = null;
+
         public GameState State { get; private set; } = GameState.Title;
         public PilotState Pilot { get; private set; }
         public MissionController Mission { get; private set; }
