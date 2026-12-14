@@ -67,11 +67,11 @@ Each mission increases enemy count, spawn rate, toughness and the share of walke
 
 ## The mech
 
-A heavy ground walker. No free flight.
+The HF-6 "DIRGE", a heavy humanoid walker. No free flight. Full design and movement feel: [MECH_DESIGN.md](MECH_DESIGN.md).
 
-- **Move:** walks; the legs turn toward the direction of travel, and the torso tracks the camera aim.
-- **Boost jump:** back thrusters launch a long leap in the move direction. Holding Boost in the air burns fuel to glide further. Fuel regenerates on the ground.
-- **Twin arm cannons:** alternate fire at the centre-screen aim point, with light aim assist on touch.
+- **Move:** walks with weight and procedural footsteps; the legs turn toward the direction of travel at a limited rate, and the torso twists toward the camera aim on a servo.
+- **Boost jump:** a short crouch wind-up, then the back thrusters launch a long leap in the move direction. Holding Boost in the air burns fuel to glide further. Fuel regenerates on the ground.
+- **Arm weapons:** a rotary autocannon (right) and a twin cannon under a shield (left) alternate fire at the centre-screen aim point, with light aim assist on touch.
 
 ## Enemies
 
