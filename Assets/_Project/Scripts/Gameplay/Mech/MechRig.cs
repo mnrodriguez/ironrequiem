@@ -30,10 +30,13 @@ namespace IronRequiem
         readonly Transform[] pistonTop = new Transform[2], pistonBottom = new Transform[2];
         readonly Transform[] pistonSleeve = new Transform[2], pistonRod = new Transform[2];
 
-        Material hull, frame, accent, eye, reactor, flame, flameCore;
+        Material hull, trim, frame, accent, metal, eye, reactor, flame, flameCore;
 
         /// <summary>Index 0 is the left side, 1 the right.</summary>
         public static float Side(int i) => i == 0 ? -1f : 1f;
+
+        /// <summary>Path of the art model under a Resources folder. Without it the primitive blockout is used.</summary>
+        public const string ModelResource = "Mech/DIRGE";
 
         public static MechRig Build(Transform root, float humanity01, float standHeight)
         {
@@ -46,7 +49,37 @@ namespace IronRequiem
                 rig.BuildArm(i);
                 rig.BuildLeg(i);
             }
+
+            var model = Resources.Load<GameObject>(ModelResource);
+            if (model != null && MechModel.Attach(rig, model, rig.MaterialFor))
+                rig.RemoveBlockout();
             return rig;
+        }
+
+        /// <summary>The game's material for a model material name (Hull, Trim, Frame, Accent, Metal, Glow, Reactor).</summary>
+        Material MaterialFor(string modelMaterial)
+        {
+            string n = modelMaterial.ToLowerInvariant();
+            if (n.StartsWith("trim")) return trim;
+            if (n.StartsWith("frame")) return frame;
+            if (n.StartsWith("accent")) return accent;
+            if (n.StartsWith("metal")) return metal;
+            if (n.StartsWith("glow")) return eye;
+            if (n.StartsWith("reactor")) return reactor;
+            return hull;
+        }
+
+        /// <summary>Removes the primitive armour once a model is attached; keeps flames and pistons.</summary>
+        void RemoveBlockout()
+        {
+            var keep = new System.Collections.Generic.HashSet<Transform>();
+            foreach (var f in flames) foreach (Transform c in f) keep.Add(c);
+            for (int i = 0; i < 2; i++) { keep.Add(pistonSleeve[i]); keep.Add(pistonRod[i]); }
+            foreach (var r in Root.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                if (keep.Contains(r.transform) || r.GetComponent<MechModel.Part>() != null) continue;
+                Object.Destroy(r.gameObject);
+            }
         }
 
         void MakeMaterials(float h)
@@ -54,6 +87,8 @@ namespace IronRequiem
             // Paint drifts from soldier olive to bare gunmetal as the pilot turns to metal.
             hull = Prims.Lit(Color.Lerp(new Color(0.3f, 0.32f, 0.35f), new Color(0.34f, 0.37f, 0.29f), h));
             frame = Prims.Lit(new Color(0.1f, 0.1f, 0.11f));
+            trim = Prims.Lit(new Color(0.55f, 0.56f, 0.58f));
+            metal = Prims.Lit(new Color(0.5f, 0.5f, 0.52f));
             accent = Prims.Lit(new Color(0.78f, 0.4f, 0.12f));
             eye = Prims.Glow(Color.Lerp(new Color(1f, 0.15f, 0.1f), new Color(0.3f, 0.8f, 1f), h), 3f);
             reactor = Prims.Glow(new Color(1f, 0.45f, 0.15f), 2.5f);
@@ -101,7 +136,7 @@ namespace IronRequiem
             }
 
             // Head: small, armoured, sunk low.
-            Head = Joint("Head", t, new Vector3(0f, 2.0f, 0.35f));
+            Head = Joint("Head", t, new Vector3(0f, 2.12f, 0.38f));
             Box(Head, new Vector3(0f, 0.15f, 0f), new Vector3(0.7f, 0.55f, 0.8f), frame);
             Box(Head, new Vector3(0f, 0.02f, 0.38f), new Vector3(0.62f, 0.3f, 0.12f), hull);
             Box(Head, new Vector3(0f, 0.2f, 0.42f), new Vector3(0.52f, 0.07f, 0.04f), eye);
@@ -147,9 +182,9 @@ namespace IronRequiem
             Ball(shoulder, Vector3.zero, 0.85f, frame);
             Box(shoulder, new Vector3(0f, -0.55f, 0f), new Vector3(0.7f, 1.1f, 0.75f), hull);
 
-            var elbow = Joint("Elbow", shoulder, new Vector3(0f, -1.1f, 0f));
+            var elbow = Joint(i == 0 ? "Elbow_L" : "Elbow_R", shoulder, new Vector3(0f, -1.1f, 0f));
             Ball(elbow, Vector3.zero, 0.62f, frame);
-            var fore = Joint("Forearm", elbow, Vector3.zero);
+            var fore = Joint(i == 0 ? "Forearm_L" : "Forearm_R", elbow, Vector3.zero);
             Forearms[i] = fore;
             Box(fore, new Vector3(0f, -0.05f, 0.6f), new Vector3(0.85f, 0.8f, 1.5f), hull);
 
@@ -191,7 +226,7 @@ namespace IronRequiem
             Box(hip, new Vector3(0f, -0.6f, 0.53f), new Vector3(0.6f, 0.8f, 0.1f), accent);
             pistonTop[i] = Joint("PistonTop", hip, new Vector3(0f, -0.4f, -0.5f));
 
-            var knee = Joint("Knee", hip, new Vector3(0f, -ThighLength, 0f));
+            var knee = Joint(i == 0 ? "Knee_L" : "Knee_R", hip, new Vector3(0f, -ThighLength, 0f));
             Knees[i] = knee;
             Ball(knee, Vector3.zero, 0.68f, frame);
             Box(knee, new Vector3(0f, 0.08f, 0.42f), new Vector3(0.62f, 0.62f, 0.32f), hull, new Vector3(15f, 0f, 0f));
@@ -199,7 +234,7 @@ namespace IronRequiem
             Box(knee, new Vector3(0f, -0.95f, -0.32f), new Vector3(0.9f, 0.75f, 0.7f), frame);
             pistonBottom[i] = Joint("PistonBottom", knee, new Vector3(0f, -0.6f, -0.55f));
 
-            var foot = Joint("Foot", knee, new Vector3(0f, -ShinLength, 0f));
+            var foot = Joint(i == 0 ? "Foot_L" : "Foot_R", knee, new Vector3(0f, -ShinLength, 0f));
             Feet[i] = foot;
             Ball(foot, Vector3.zero, 0.5f, frame);
             Box(foot, new Vector3(0f, -0.2f, 0.22f), new Vector3(0.95f, 0.3f, 1.75f), hull);
@@ -273,11 +308,16 @@ namespace IronRequiem
 
         // ------------------------------------------------------------------ helpers
 
-        static Transform Joint(string name, Transform parent, Vector3 localPos)
+        /// <summary>Every joint by name, for attaching a model's parts.</summary>
+        public readonly System.Collections.Generic.Dictionary<string, Transform> JointsByName =
+            new System.Collections.Generic.Dictionary<string, Transform>();
+
+        Transform Joint(string name, Transform parent, Vector3 localPos)
         {
             var t = new GameObject(name).transform;
             t.SetParent(parent, false);
             t.localPosition = localPos;
+            JointsByName[name] = t;
             return t;
         }
 

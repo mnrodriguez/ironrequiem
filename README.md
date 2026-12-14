@@ -31,6 +31,7 @@ If a package version in the manifest doesn't exist for your editor, Unity will s
 - **Touch in the editor:** open **Window → General → Device Simulator** and choose a phone.
 - **On a phone:** File → Build Profiles → Android → Build And Run, with the phone connected over USB and USB debugging on.
 - **Reset progress:** Iron Requiem → Clear Save Data.
+- **Mech model:** run **Iron Requiem → Build Mech Model (Blender)** once (needs Blender installed). Until then the mech uses the primitive blockout.
 - **Tune the mech's feel:** in Play mode select **Player Mech** in the Hierarchy and open **Tuning** in the Inspector. Changes apply live but reset when you stop; copy the values you like into `Scripts/Gameplay/Mech/MechTuning.cs`.
 
 ## Layout

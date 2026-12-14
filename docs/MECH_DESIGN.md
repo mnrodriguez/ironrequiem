@@ -48,12 +48,24 @@ About 6.3 m tall, roughly 4 m across the shoulders.
 
 All of the tuning values are on the **Player Mech** object's **Tuning** section in the Inspector during Play mode, so they can be tweaked live. Values changed in Play mode reset when you stop, so copy the ones you like into `MechTuning.cs`.
 
-## From blockout to real art
+## The model
 
-The DIRGE is built from Unity primitives in code (`MechRig.cs`) until real art exists. The rig is a normal transform hierarchy (pelvis → waist → chest → shoulders → elbows, hips → knees → feet), so a real model can replace the primitives one part at a time without changing the movement code.
+The DIRGE's art model is built by a Blender script, [`ArtSource/Mech/build_dirge.py`](../ArtSource/Mech/build_dirge.py), and exported to `Assets/_Project/Resources/Mech/DIRGE.fbx`. It is about 6,800 triangles, made of rigid hard-surface parts.
 
-Routes to real art, in order of recommendation:
+- Every part is parented to an empty named after the Unity joint that moves it (`Pelvis`, `Waist`, `Head`, `ShoulderL`, `Elbow_L`, `Forearm_L`, `Barrels`, `HipL`, `Knee_L`, `Foot_L`, and so on). At runtime `MechModel.cs` moves each part onto the matching joint of the procedural rig, so the movement code animates it without skinning.
+- Material names (`Hull`, `Trim`, `Frame`, `Accent`, `Metal`, `Glow`, `Reactor`) are swapped for the game's own materials, so the paint still follows the pilot's humanity.
+- If the FBX is missing, the primitive blockout in `MechRig.cs` is used instead.
 
-1. **Model it in Blender (free)** as separate rigid parts that match the pivots in `MechRig.cs`. Mechs are hard-surface pieces, so no skinning is needed: each armour piece is just parented to a joint. This is the cleanest route and keeps the design fully original.
-2. **Commission or buy** a hard-surface mech that fits this sheet, then split it into parts.
-3. **Free or CC0 models** (for example Kenney's CC0 packs or Sketchfab/Poly Pizza models with a CC0 or CC-BY licence) as placeholders. Most free humanoid mechs are lighter, boxier or fan art of existing franchises, so check each one's licence and originality before adding it.
+Build or rebuild it from Unity with **Iron Requiem → Build Mech Model (Blender)** (or **... + Preview Renders**). Blender must be installed; if it isn't on the PATH, use **Iron Requiem → Set Blender Path...**. Commit the generated FBX (Git LFS tracks it). From a terminal it's:
+
+```
+blender -b -P ArtSource/Mech/build_dirge.py -- --fbx Assets/_Project/Resources/Mech/DIRGE.fbx --render ArtSource/Mech/previews
+```
+
+`--blend file.blend` also saves a Blender file to refine by hand. Keep the empties' names and pivots, and parent any new piece to the right empty.
+
+Routes to more detail, in order of recommendation:
+
+1. **Refine in Blender by hand**: curved armour, panel lines, decals and a texture pass on top of the scripted base.
+2. **Commission or buy** a hard-surface mech that fits this sheet, then split it into parts parented to the same empties.
+3. **Free or CC0 models** as placeholders. Most free humanoid mechs are low-detail or fan art of existing franchises, so check each one's licence and originality first.
