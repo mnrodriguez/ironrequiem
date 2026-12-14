@@ -15,6 +15,7 @@ namespace IronRequiem
     public class FxBurst : MonoBehaviour
     {
         float t, life, size;
+        bool flat;
 
         public static void Spawn(Vector3 pos, float size, Color color, float life = 0.35f)
         {
@@ -31,12 +32,30 @@ namespace IronRequiem
             fx.life = life;
         }
 
+        /// <summary>A dull, unlit puff of dust, for footfalls and landings.</summary>
+        public static void Dust(Vector3 pos, float size, Color color, float life = 0.5f)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            Object.DestroyImmediate(go.GetComponent<Collider>());
+            go.name = "Dust";
+            go.transform.position = pos;
+            go.transform.localScale = new Vector3(1f, 0.35f, 1f) * size * 0.3f;
+            var r = go.GetComponent<Renderer>();
+            r.sharedMaterial = Prims.Lit(color);
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            var fx = go.AddComponent<FxBurst>();
+            fx.size = size;
+            fx.life = life;
+            fx.flat = true;
+        }
+
         void Update()
         {
             t += Time.deltaTime;
             float k = t / life;
             if (k >= 1f) { Destroy(gameObject); return; }
-            transform.localScale = Vector3.one * size * (0.3f + k) * (1f - k * k);
+            float scale = size * (0.3f + k) * (1f - k * k);
+            transform.localScale = flat ? new Vector3(scale, scale * 0.35f, scale) : Vector3.one * scale;
         }
     }
 

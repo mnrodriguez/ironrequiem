@@ -31,6 +31,7 @@ If a package version in the manifest doesn't exist for your editor, Unity will s
 - **Touch in the editor:** open **Window → General → Device Simulator** and choose a phone.
 - **On a phone:** File → Build Profiles → Android → Build And Run, with the phone connected over USB and USB debugging on.
 - **Reset progress:** Iron Requiem → Clear Save Data.
+- **Tune the mech's feel:** in Play mode select **Player Mech** in the Hierarchy and open **Tuning** in the Inspector. Changes apply live but reset when you stop; copy the values you like into `Scripts/Gameplay/Mech/MechTuning.cs`.
 
 ## Layout
 
@@ -38,10 +39,12 @@ If a package version in the manifest doesn't exist for your editor, Unity will s
 Assets/_Project/
   Scripts/Core      game loop, camera, atmosphere, combat helpers
   Scripts/Gameplay  player mech, enemies, mission controller
+  Scripts/Gameplay/Mech  mech rig (primitives + leg IK), procedural gait, tuning
   Scripts/Input     touch / keyboard / gamepad input
   Scripts/UI        prototype HUD and menus (IMGUI)
   Scripts/Data      implants, missions, pilot save, story text
   Editor            one-click project setup
   Art Audio Materials Prefabs Scenes Settings Resources
 docs/GDD.md         game design document
+docs/MECH_DESIGN.md the HF-6 "DIRGE" mech design and movement feel
 ```
