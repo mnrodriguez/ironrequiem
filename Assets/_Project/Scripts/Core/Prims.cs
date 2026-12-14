@@ -15,6 +15,17 @@ namespace IronRequiem
         static readonly Dictionary<Color, Material> glowCache = new Dictionary<Color, Material>();
         static Texture2D disc, ring, white;
 
+        // The project enters Play mode without a domain reload, so statics survive between runs
+        // while the materials they point at are destroyed. Clear them at the start of each run.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics()
+        {
+            litBase = glowBase = null;
+            litCache.Clear();
+            glowCache.Clear();
+            disc = ring = white = null;
+        }
+
         static void Init()
         {
             if (litBase != null) return;
@@ -42,7 +53,7 @@ namespace IronRequiem
         public static Material Lit(Color c)
         {
             Init();
-            if (litCache.TryGetValue(c, out var m)) return m;
+            if (litCache.TryGetValue(c, out var m) && m != null) return m;
             m = new Material(litBase);
             SetBaseColor(m, c);
             if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.25f);
@@ -54,7 +65,7 @@ namespace IronRequiem
         {
             Init();
             var key = new Color(c.r, c.g, c.b, intensity);
-            if (glowCache.TryGetValue(key, out var m)) return m;
+            if (glowCache.TryGetValue(key, out var m) && m != null) return m;
             m = new Material(glowBase);
             SetBaseColor(m, c * 0.4f);
             m.EnableKeyword("_EMISSION");

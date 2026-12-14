@@ -20,9 +20,9 @@ namespace IronRequiem
         {
             var instance = UnityEngine.Object.Instantiate(prefab);
             instance.SetActive(false);
+            // Work in the instance's world space as instantiated: the importer may put the
+            // axis conversion on the root itself, and that is part of standing the model upright.
             var root = instance.transform;
-            root.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
-            root.localScale = Vector3.one;
 
             var nodes = new Dictionary<string, Transform>();
             foreach (var t in root.GetComponentsInChildren<Transform>(true))
@@ -35,7 +35,7 @@ namespace IronRequiem
                 return false;
             }
 
-            Matrix4x4 toRoot = root.worldToLocalMatrix;
+            var toRoot = Matrix4x4.TRS(root.position, Quaternion.identity, Vector3.one).inverse;
             Vector3 P(Transform t) => toRoot.MultiplyPoint3x4(t.position);
 
             // The rotary cannon points forward (+Z) from the right shoulder (+X). Turn or mirror the
