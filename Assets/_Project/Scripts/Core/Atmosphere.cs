@@ -29,7 +29,7 @@ namespace IronRequiem
             Cam.nearClipPlane = 0.3f;
             Cam.farClipPlane = 200f;
 
-            foreach (var l in FindObjectsByType<Light>(FindObjectsSortMode.None))
+            foreach (var l in FindObjectsByType<Light>())
                 if (l.type == LightType.Directional) { sun = l; break; }
             if (sun == null)
             {
