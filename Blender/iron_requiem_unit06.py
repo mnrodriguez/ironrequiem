@@ -25,7 +25,7 @@
 # Everything is a separate, named object, parented to "CHASSIS | master", so you
 # can keep sculpting/detailing by hand afterwards.
 
-import bpy, bmesh, math, random
+import bpy, bmesh, math, random, os
 from mathutils import Vector, Matrix, Euler
 
 random.seed(6)
@@ -34,6 +34,13 @@ R = math.radians
 # Edge wear (scraped bare steel on sharp edges) only renders in Cycles.
 # Set to 'EEVEE' for faster previews: rust, chips, streaks, grime and dust still show.
 RENDER_ENGINE = 'CYCLES'
+# Walker foot: the same 20 wheel segments shift into one of these shapes (see FOOT_SHAPES).
+#   talon  - pointed drop, the default claw
+#   anchor - two talons (fore and aft) over an arch: braces on slopes and against recoil
+#   stomper- wide flat sole, segment teeth as cleats: low ground pressure on mud/sand/snow
+#   pick   - long narrow spike: punches through rubble and ice, climbs debris
+#   hook   - forward hook + rear heel: grabs ledges and drags the machine over walls
+FOOT_STYLE = os.environ.get('IR_FOOT', 'talon')
 
 # ---------------------------------------------------------------- scene reset
 for o in list(bpy.data.objects):
@@ -971,7 +978,6 @@ def _teardrop(rm, rc_ratio=0.8, tip_extra=0.26):
     return dict(P=P, rc=rc, zc=zc, zt=zt, g=g, A=rc * (math.pi - g), Ll=math.sqrt((zc - zt) ** 2 - rc * rc))
 
 TD = _teardrop(SHOE_RM)
-WALKER_CENTER_Z = -TD['zt'] + SHOE_H / 2 + TOOTH_H
 
 def shoe_circle(i):
     a = 2 * math.pi * i / N_SHOES
@@ -993,13 +999,75 @@ def shoe_drop(i):
     a = math.pi + g + (s - A - 2 * Ll) / rc
     return arc(a), a
 
+def smooth(t):
+    t = max(0.0, min(1.0, t)); return t * t * (3 - 2 * t)
+
+# Other walker feet. Each is a closed outline in the wheel plane (y forward is -Y, z up),
+# listed from the top, down the front, along the bottom and up the back, with a corner
+# radius per point. The outline is scaled so its length equals the wheel's, so the same
+# segments only shift into it: no extra parts, nothing to snap off, any segment replaceable.
+FOOT_SHAPES = {
+    'anchor':  ([(0, 0.42), (-0.32, 0.3), (-0.52, -0.7), (0, -0.2), (0.48, -0.68), (0.32, 0.3)],
+                [0.25, 0.2, 0.02, 0.18, 0.02, 0.2]),
+    'stomper': ([(0, 0.34), (-0.42, 0.18), (-0.56, -0.42), (0.56, -0.42), (0.42, 0.18)],
+                [0.25, 0.2, 0.1, 0.1, 0.2]),
+    'pick':    ([(0, 0.3), (-0.26, 0.12), (0, -1.0), (0.26, 0.12)],
+                [0.2, 0.18, 0.015, 0.18]),
+    'hook':    ([(0, 0.4), (-0.34, 0.22), (-0.78, -0.66), (-0.2, -0.3), (0.34, -0.5), (0.38, 0.16)],
+                [0.25, 0.22, 0.015, 0.14, 0.08, 0.2]),
+}
+
+def _outline(pts, radii, n=14):
+    """Rounded polygon, sampled densely, in the given order."""
+    out = []
+    k = len(pts)
+    for i in range(k):
+        p0, p1, p2 = Vector(pts[i - 1]), Vector(pts[i]), Vector(pts[(i + 1) % k])
+        d1, d2 = (p0 - p1), (p2 - p1)
+        t = min(radii[i] / max(math.tan(d1.angle(d2) / 2), 1e-3), 0.45 * d1.length, 0.45 * d2.length)
+        a, b = p1 + d1.normalized() * t, p1 + d2.normalized() * t
+        out += [a * (1 - u) ** 2 + p1 * 2 * u * (1 - u) + b * u * u for u in (j / n for j in range(n + 1))]
+    return out
+
+def _shape_layout(pts, radii):
+    """Shoe positions/angles along an outline of the same length as the wheel."""
+    c = _outline(pts, radii)
+    i0 = max(range(len(c)), key=lambda i: c[i].y - 10 * abs(c[i].x))   # top centre
+    c = c[i0:] + c[:i0] + [c[i0]]
+    seg = [(b - a).length for a, b in zip(c, c[1:])]
+    k = 2 * math.pi * SHOE_RM / sum(seg)
+    c = [p * k for p in c]; seg = [l * k for l in seg]
+    out, acc, j = [], 0.0, 0
+    for i in range(N_SHOES):
+        s = 2 * math.pi * SHOE_RM * i / N_SHOES
+        while j < len(seg) - 1 and acc + seg[j] < s:
+            acc += seg[j]; j += 1
+        u = (s - acc) / max(seg[j], 1e-9)
+        p = c[j].lerp(c[j + 1], u)
+        t = (c[min(j + 2, len(c) - 1)] - c[max(j - 1, 0)]).normalized()
+        nrm = Vector((t.y, -t.x))                       # outward (outline runs counter-clockwise)
+        a = math.atan2(-nrm.x, nrm.y)
+        ac = 2 * math.pi * i / N_SHOES
+        a += 2 * math.pi * round((ac - a) / (2 * math.pi))
+        out.append((Vector((0, p.x, p.y)), a))
+    return out
+
+if FOOT_STYLE in FOOT_SHAPES:
+    WALK = _shape_layout(*FOOT_SHAPES[FOOT_STYLE])
+else:
+    WALK = [shoe_drop(i) for i in range(N_SHOES)]
+def shoe_walk(i):
+    return WALK[i]
+WALKER_CENTER_Z = -min(p.z for p, _ in WALK) + SHOE_H / 2 + TOOTH_H
+# hub radius in walker mode: shrink it so it stays inside the shoes of the new outline
+HUB_WALK = 1.0 if FOOT_STYLE not in FOOT_SHAPES else max(0.4, min(1.0, (min(
+    p.length for p, _ in WALK) - SHOE_H / 2 - 0.04) / 0.3))
+
 # chassis heights + foot targets (ankle position, world) for both modes
 CHASSIS_Z = {'wheel': 0.85 + HULL_H / 2, 'walker': 1.3 + HULL_H / 2}
 FOOT = {'wheel': {-1: (2.9, 2.6), 1: (2.8, 2.8)}, 'walker': {-1: (3.0, 2.55), 1: (2.85, 2.75)}}
 ANKLE_ZS = {'wheel': CIRCLE_CENTER_Z + ANKLE_TO_WHEEL, 'walker': WALKER_CENTER_Z + ANKLE_TO_WHEEL}
 
-def smooth(t):
-    t = max(0.0, min(1.0, t)); return t * t * (3 - 2 * t)
 
 def lerp(a, b, t): return a + (b - a) * t
 
@@ -1101,7 +1169,7 @@ def build_leg(tag, sx, sy):
             f.material_index = 1
         shoes.append(make_obj('WHEEL %s | segment %02d' % (tag, i), bm, [M['tread'], M['steel']], wheel, bevel=0.012))
     wheel.driver_add('rotation_euler', 0).driver.expression = '-0.785398*min(frame,24)'  # 3 full turns
-    return dict(hip=hip, thigh=thigh, knee=knee, ankle=ankle, foot=foot, shoes=shoes, hood=hood,
+    return dict(hip=hip, thigh=thigh, knee=knee, ankle=ankle, foot=foot, shoes=shoes, hood=hood, hub=hub,
                 hip_local=hip_local, sx=sx, sy=sy)
 
 legs = [build_leg(('L' if sx < 0 else 'R') + ('_F' if sy < 0 else '_R'), sx, sy)
@@ -1134,10 +1202,12 @@ def pose(t):
         lg['foot'].rotation_euler = (0, 0, -yaw)
         # wheel segments: circle -> pointed drop (claw). Same perimeter, they only shift.
         for i, sh in enumerate(lg['shoes']):
-            (pc, ac), (pd, ad) = shoe_circle(i), shoe_drop(i)
+            (pc, ac), (pd, ad) = shoe_circle(i), shoe_walk(i)
             sh.location = pc.lerp(pd, t)
             sh.rotation_euler = (lerp(ac, ad, t), 0, 0)
-        lg['hood'].location = (lerp(-0.35, 0.0, t), 0, 0)     # hood telescopes up the shin in wheel mode
+        lg['hood'].location = (lerp(-0.35, 0.0, t), 0, 0)
+        hs = lerp(1.0, HUB_WALK, t)                            # hub draws in to clear the new outline
+        lg['hub'].scale = (hs, hs, 1.0)     # hood telescopes up the shin in wheel mode
 
 def key_all(frame):
     chassis.keyframe_insert('location', frame=frame)
@@ -1148,6 +1218,7 @@ def key_all(frame):
             sh.keyframe_insert('location', frame=frame)
             sh.keyframe_insert('rotation_euler', frame=frame)
         lg['hood'].keyframe_insert('location', frame=frame)
+        lg['hub'].keyframe_insert('scale', frame=frame)
 
 for f in (1, 24) + tuple(range(26, 49, 2)) + (72,):
     pose(smooth((f - 24) / 24))
