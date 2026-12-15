@@ -1,20 +1,24 @@
-# IRON REQUIEM / UNIT-06 // FIRE TEAM  -  procedural Blender model, v2
+# IRON REQUIEM / UNIT-06 // FIRE TEAM  -  procedural Blender model, v3
 #
 # Blender 5.x (tested headless on 5.3.1; should also run on 4.2+).
 # Run it from Blender > Scripting > Open > Run Script. It wipes the current scene.
 #
-# What it builds
-#   - faceted octagonal armoured hull with riveted applique plates, slit optics,
-#     hand rails, side drum hatch, stencil "IRON REQUIEM / UNIT-06 // FIRE TEAM"
-#   - turret with long cannon + muzzle brake, a red-tipped rocket pod on top,
-#     two shoulder rocket pods (2x3 tubes), two stacked rear engines per side
-#   - four spider legs (thigh, knee, shin, ankle ball) solved with 2-bone IK
-#   - feet: segmented tread wheel wrapped by sliding armour petals ("boots")
-#   - procedural worn olive / rust materials, rubble ground, ruins, camera, lights
+# What it builds (proportions measured from the reference picture, see EVALUACION.md)
+#   - crew body: a WEDGE 2.4 m tall, ~4.6 m long, 2.7 m wide. Long ~50 deg glacis down
+#     to a low prow, faceted in section and in plan, recessed panel lines, rivets on
+#     every panel, rails down the glacis, big stencil on the flank
+#   - turret with cannon + muzzle brake, red-tipped 2x2 pod on top, asymmetric 2x3
+#     shoulder pods (left forward, right aft), two big stacked engines per side, spoked drum
+#   - four TARANTULA legs: high knee, splayed shin, armour as overlapping rounded-square
+#     sheaths with riveted plates, solved with 2-bone IK
+#   - feet: a wheel made of 20 separate segments. In walker mode the same segments
+#     shift (same perimeter, no gaps) into a pointed drop: the claw. The tibia hood
+#     telescopes up the shin in wheel mode.
+#   - worn paint / rust / edge wear materials, battle damage, ruined industrial yard, haze
 #
 # Animation (frames 1-72)
-#   1-24   WHEEL MODE   hull low, legs folded, petals raised, wheels spinning
-#   24-48  TRANSFORM    hull rises, legs spread, petals close around the wheels
+#   1-24   WHEEL MODE   hull low, legs folded, hoods up, round wheels spinning (3 turns)
+#   24-48  TRANSFORM    hull rises, legs spread, wheels close into claws, hoods slide down
 #   48-72  WALKER MODE  the stance in the reference picture
 #
 # Everything is a separate, named object, parented to "CHASSIS | master", so you
@@ -192,7 +196,7 @@ def mat_worn(name, color, rust=(0.075, 0.032, 0.016), metallic=0.55, rough=0.5,
         vo.inputs['Scale'].default_value = 2.5
         L.new(mp.outputs['Vector'], vo.inputs['Vector'])
         line = remap(vo.outputs['Distance'], 0.012, 0.0, -2100 - 200 * k, x=-1100)
-        line = math('MULTIPLY', line, remap(noise(1.5, 2, -2500 - 200 * k), 0.6, 0.68, -2500 - 200 * k),
+        line = math('MULTIPLY', line, remap(noise(1.5, 2, -2500 - 200 * k), 0.64, 0.7, -2500 - 200 * k),
                     -2100 - 200 * k, x=-900)
         scr = line if scr is None else math('MAXIMUM', scr, line, -2200, x=-700)
     edge_mask = math('MAXIMUM', edge_mask, math('MULTIPLY', scr, edge * 0.9, -2200, x=-550), -700, x=-450)
@@ -238,8 +242,8 @@ def mat_worn(name, color, rust=(0.075, 0.032, 0.016), metallic=0.55, rough=0.5,
     return m
 
 M = {
-    'armor':  mat_worn('01 | worn olive armour', (0.07, 0.075, 0.058), rust_amount=0.45, grime=0.8, bump=0.4),
-    'armor2': mat_worn('02 | darker olive plates', (0.05, 0.054, 0.044), rust_amount=0.6, grime=0.8, bump=0.45),
+    'armor':  mat_worn('01 | worn olive armour', (0.045, 0.047, 0.042), rust_amount=0.45, grime=0.8, bump=0.4),
+    'armor2': mat_worn('02 | darker olive plates', (0.032, 0.034, 0.031), rust_amount=0.6, grime=0.8, bump=0.45),
     'gun':    mat_worn('03 | gunmetal', (0.045, 0.05, 0.05), metallic=0.85, rough=0.35,
                        rust_amount=0.45, grime=0.6),
     'steel':  mat_worn('04 | bare steel', (0.3, 0.3, 0.28), metallic=0.95, rough=0.3,
@@ -259,7 +263,7 @@ M = {
                         emit=(1.0, 0.35, 0.08), emit_strength=6.0),
     'ground': mat_worn('ground | cracked concrete', (0.065, 0.062, 0.058), rust=(0.03, 0.028, 0.026),
                        metallic=0.0, rough=0.9, rust_amount=0.6, grime=0.8, bump=0.6, edge=0.0, chips=0.0, dust=0.0),
-    'ruin':   mat_worn('ruin | dusty concrete', (0.09, 0.09, 0.09), rust=(0.05, 0.048, 0.045),
+    'ruin':   mat_worn('ruin | dusty concrete', (0.045, 0.044, 0.042), rust=(0.03, 0.028, 0.026),
                        metallic=0.0, rough=0.95, rust_amount=0.4, grime=0.7, bump=0.4, edge=0.0, chips=0.0, dust=0.5),
 }
 
@@ -397,7 +401,7 @@ def text(name, body, size, loc, rot, mat, parent, align='CENTER'):
     return o
 
 # ---------------------------------------------------------------- organic armour shells
-def _shell(bm, outer, inner):
+def _shell(bm, outer, inner, smooth=True):
     """Closed shell from two matching grids (outer / inner surface) of points."""
     nu, nv = len(outer), len(outer[0])
     vo = [[bm.verts.new(p) for p in row] for row in outer]
@@ -411,7 +415,7 @@ def _shell(bm, outer, inner):
     for (a, b), (c, d) in zip(rim, rim[1:] + rim[:1]):
         bm.faces.new((vo[a][b], vo[c][d], vi[c][d], vi[a][b]))
     for f in bm.faces:
-        f.smooth = True
+        f.smooth = smooth
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 
 def _rivets(name, parent, pts, r=0.022):
@@ -466,147 +470,203 @@ def dome_scale(name, parent, side, hy, hz, base, loc, rot, mat, dome=0.06, thick
     _rivets(name + ' rivets', o, pts)
     return o
 
-# ---------------------------------------------------------------- chassis / hull
-chassis = empty('CHASSIS | master', size=1.0)
+def facet_plate(name, parent, length, width, mat, center, xdir, zdir, thick=0.06, ridge=0.08,
+                taper=0.0, rivets=True, bevel=0.015, spacing=0.15, clip=0.18, skew=0.0):
+    """Angular armour plate bent along a centre ridge (two facets) with clipped corners,
+    like the reference. Local X = length (xdir), local Z = outward (zdir).
+    taper>0 narrows toward +X, taper<0 widens. skew shifts the +X end sideways."""
+    cx = min(0.45, clip * 0.8 / max(length, 0.1))
+    xs = (-1, -1 + 2 * cx, 1 - 2 * cx, 1)
+    def half_w(xn):
+        w = width * (1 - taper * (xn * 0.5 + 0.5)) / 2
+        if xn <= -1 + 2 * cx or xn >= 1 - 2 * cx:      # clipped corners
+            w *= 1 - clip * (1 - min(1, (1 - abs(xn)) / (2 * cx)))
+        return w
+    def surf(xn, yn, outer):
+        z = ridge * (1 - abs(yn)) + (thick / 2 if outer else -thick / 2)
+        return Vector((xn * length / 2, yn * half_w(xn) + skew * (xn * 0.5 + 0.5), z))
+    grid = lambda outer: [[surf(xn, yn, outer) for yn in (-1, 0, 1)] for xn in xs]
+    bm = bmesh.new(); _shell(bm, grid(True), grid(False), smooth=False)
+    o = make_obj(name, bm, mat, parent, bevel=bevel, segs=2)
+    X = Vector(xdir).normalized(); Z = Vector(zdir); Z = (Z - X * Z.dot(X)).normalized(); Y = Z.cross(X)
+    mtx = Matrix((X, Y, Z)).transposed().to_4x4(); mtx.translation = Vector(center)
+    o.matrix_basis = mtx
+    if rivets:
+        pts = []
+        n = max(2, round((length - 0.12) / spacing))
+        lim = 1 - max(0.12 / length, 2 * cx)
+        for i in range(n + 1):
+            xn = -lim + 2 * lim * i / n
+            for yn in (-0.82, 0.82):
+                pts.append(surf(xn, yn, True))
+        m_ = max(1, round((width - 0.2) / spacing))
+        for j in range(1, m_):
+            yn = -0.7 + 1.4 * j / m_
+            for xn in (-1 + 0.12 / length, 1 - 0.12 / length):
+                pts.append(surf(xn, yn, True))
+        _rivets(name + ' rivets', o, pts)
+    return o
 
-# octagonal cross-section (x, z), lower half narrower, swept along Y (forward = -Y)
-PROFILE = [(-0.85, 0.75), (0.85, 0.75), (1.3, 0.32), (1.3, -0.22),
-           (0.92, -0.75), (-0.92, -0.75), (-1.3, -0.22), (-1.3, 0.32)]
-STATIONS = [  # y, x-scale, z-scale, z-shift
-    (-2.40, 0.70, 0.62, -0.06),
-    (-1.80, 1.00, 1.00, 0.00),
-    (1.75, 1.00, 1.00, 0.00),
-    (2.20, 0.84, 0.82, -0.04),
+# ---------------------------------------------------------------- chassis / hull (crew body)
+# Measured from the reference: height 2.4, length ~4.3 (nose to tail), width 2.7,
+# belly 1.3 above the ground in walker mode. Faceted in section AND in plan.
+chassis = empty('CHASSIS | master', size=1.0)
+HULL_H, HULL_W = 2.4, 2.7
+
+PROFILE = [(-0.8, 1.2), (0.8, 1.2), (1.35, 0.72), (1.35, -0.35),
+           (0.85, -1.2), (-0.85, -1.2), (-1.35, -0.35), (-1.35, 0.72)]
+# WEDGE: a long glacis (~43 deg) runs from the roof edge down to a low, narrow prow,
+# and the belly rises to meet it, so the flank reads as a hexagon with a nose.
+STATIONS = [  # y, width scale, top z, bottom z
+    (-2.45, 0.58, -0.38, -0.98),         # prow, low, near the belly
+    (-1.15, 1.0, 1.2, -1.2),             # roof front edge / glacis top
+    (0.0, 1.0, 1.2, -1.2),               # panel seams
+    (1.0, 1.0, 1.2, -1.2),
+    (1.75, 1.0, 1.2, -1.2),
+    (2.15, 0.78, 1.04, -0.96),           # tail facets
 ]
 bm = bmesh.new()
 rings = []
-for y, sx, sz, dz in STATIONS:
-    rings.append([bm.verts.new((x * sx, y, z * sz + dz)) for x, z in PROFILE])
+for y, sx, top, bot in STATIONS:
+    rings.append([bm.verts.new((x * sx, y, bot + (z + 1.2) / 2.4 * (top - bot))) for x, z in PROFILE])
 n = len(PROFILE)
 for a, b in zip(rings, rings[1:]):
     for i in range(n):
         bm.faces.new((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]))
 bm.faces.new(list(reversed(rings[0]))); bm.faces.new(rings[-1])
 bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-hull = make_obj('HULL | faceted armour shell', bm, M['armor'], chassis, bevel=0.07, segs=3)
+# machined edges only where faces meet at an angle (not along the flat panel seams)
+bm.edges.ensure_lookup_table()
+sharp = [e for e in bm.edges if len(e.link_faces) == 2 and e.calc_face_angle() > R(12)]
+bmesh.ops.bevel(bm, geom=sharp, offset=0.06, offset_type='OFFSET', segments=2, profile=0.5,
+                affect='EDGES', clamp_overlap=True)
+# panel lines: every big face gets a recessed border; rivets just inside it
+hull_rng = random.Random(3)
+big = [f for f in bm.faces if f.calc_area() > 0.12]
+rivet_pts = []
+for f in big:
+    vs = [v.co.copy() for v in f.verts]
+    c = sum(vs, Vector()) / len(vs)
+    ins = [v + (c - v).normalized() * 0.11 for v in vs]
+    for p, q in zip(ins, ins[1:] + ins[:1]):
+        k = max(1, round((q - p).length / 0.16))
+        rivet_pts += [p.lerp(q, i / k) for i in range(k)]
+    if hull_rng.random() < 0.3:
+        f.material_index = 1
+bmesh.ops.inset_individual(bm, faces=big, thickness=0.035, depth=-0.022, use_even_offset=True)
+hull = make_obj('HULL | crew body armour shell', bm, [M['armor'], M['armor2']], chassis)
+hull.modifiers.new('normals', 'WEIGHTED_NORMAL').keep_sharp = True
+_rivets('HULL | panel rivets', hull, rivet_pts, r=0.026)
 
-# raised roof deck
-box('HULL | roof deck', (1.5, 3.0, 0.2), (0, 0.15, 0.84), M['armor2'], chassis, bevel=0.06,
-    rivets=True)
-# engine deck grille at the back of the roof
+# lower chamfer applique plates (the layered plates above the hips)
+lc_n = Vector((0.862, 0, -0.507))
+for s in (-1, 1):
+    side = 'L' if s < 0 else 'R'
+    for k, y in enumerate((-1.05, 0.05, 1.05)):
+        facet_plate('HULL %s | lower applique %d' % (side, k), chassis, 0.95, 0.72, M['armor2'],
+                    (s * 1.14, y, -0.8), (0, 1, 0), (s * lc_n.x, 0, lc_n.z), ridge=0.03, thick=0.05)
+
+# engine deck slats at the rear of the roof
 for i in range(6):
-    box('HULL | engine deck slat %d' % i, (1.2, 0.07, 0.05), (0, 1.45 + i * 0.11, 0.96),
+    box('HULL | engine deck slat %d' % i, (1.1, 0.07, 0.05), (0, 1.0 + i * 0.12, 1.21),
         M['gun'], chassis, bevel=0.01)
 
-# side applique plates on the vertical faces and on the upper chamfers
-for s in (-1, 1):
-    side = 'L' if s < 0 else 'R'
-    for k, (y, ln) in enumerate(((-0.8, 1.95), (0.55, 0.65))):
-        box('HULL %s | side applique %d' % (side, k), (0.07, ln, 0.48), (s * 1.33, y, 0.04),
-            M['armor2'], chassis, bevel=0.025, rivets=True, rivet_face=('+x' if s > 0 else '-x'))
-    for k, (y, ln) in enumerate(((-1.2, 1.15), (0.2, 1.5), (1.3, 0.8))):
-        box('HULL %s | chamfer plate %d' % (side, k), (0.58, ln, 0.06),
-            (s * 1.1, y, 0.56), M['armor'], chassis, rot=(0, s * R(44), 0), bevel=0.02,
-            rivets=True)
-    # lower skirt
-    box('HULL %s | lower skirt' % side, (0.06, 3.2, 0.32), (s * 1.135, 0.0, -0.5),
-        M['armor2'], chassis, rot=(0, s * R(35), 0), bevel=0.02, rivets=True,
-        rivet_face=('+x' if s > 0 else '-x'))
-
-# front glacis plates (front face is tilted ~24 deg)
-gl_tilt = math.atan2(0.75 - (0.75 * 0.62 - 0.06), 0.6)
-for k, x in enumerate((-0.42, 0.42)):
-    box('HULL | glacis plate %d' % k, (0.78, 0.66, 0.06), (x, -2.12, 0.6),
-        M['armor2'], chassis, rot=(gl_tilt, 0, 0), bevel=0.02, rivets=True)
-box('HULL | nose plate', (1.75, 0.07, 0.62), (0, -2.43, -0.05), M['armor2'], chassis,
-    bevel=0.02, rivets=True, rivet_face='-y')
-for x in (-0.55, 0.55):
-    cyl('HULL | tow hook', 0.07, 0.25, (x, -2.5, -0.42), M['steel'], chassis, rot=(0, R(90), 0), seg=16)
-
-# slit optics: two on the front glacis, two on each upper chamfer
-def viewport(name, loc, rot, w=0.48, h=0.16):
-    hood = box(name + ' hood', (w + 0.14, 0.12, h + 0.1), loc, M['gun'], chassis, rot=rot, bevel=0.03)
-    box(name + ' glass', (w, 0.04, h), (0, -0.05, -0.005), M['glass'], hood, bevel=0.01)
-    box(name + ' visor lip', (w + 0.2, 0.18, 0.03), (0, -0.04, h / 2 + 0.06), M['gun'], hood, bevel=0.008)
+# optics: big front window and one window per side on the upper strip
+def viewport(name, loc, rot, w=0.5, h=0.2):
+    hood = box(name + ' hood', (w + 0.16, 0.14, h + 0.12), loc, M['gun'], chassis, rot=rot, bevel=0.03)
+    box(name + ' glass', (w, 0.04, h), (0, -0.06, -0.005), M['glass'], hood, bevel=0.01)
+    box(name + ' visor lip', (w + 0.24, 0.22, 0.035), (0, -0.05, h / 2 + 0.07), M['gun'], hood, bevel=0.008)
     return hood
 
-for x in (-0.45, 0.45):
-    viewport('OPTIC | front slit %s' % ('L' if x < 0 else 'R'), (x, -2.24, 0.57),
-             (-gl_tilt, 0, 0))
+GLACIS = math.atan2(1.58, 1.3)              # glacis angle from the horizontal
+gl_n = Vector((0, -math.sin(GLACIS), math.cos(GLACIS)))
+viewport('OPTIC | front window', Vector((0, -1.6, 0.72)) + gl_n * 0.07, (-(math.pi / 2 - GLACIS), 0, 0),
+         w=0.62, h=0.22)
+uc_tilt = math.atan2(0.55, 0.48)            # upper strip normal elevation
 for s in (-1, 1):
     side = 'L' if s < 0 else 'R'
-    for y in (-0.75, 0.35):
-        viewport('OPTIC %s | side slit %.1f' % (side, y), (s * 1.16, y, 0.52),
-                 (R(-44), 0, s * R(90)), w=0.44, h=0.14)
+    viewport('OPTIC %s | side window' % side, (s * 1.1, -0.85, 0.99), (-uc_tilt, 0, s * R(90)),
+             w=0.5, h=0.18)
 
-# stencil on the right flank (faces +X), mirrored copy on the left
-text('MARKING | IRON REQUIEM R', '"IRON REQUIEM"\nUNIT-06 // FIRE TEAM', 0.15,
-     (1.372, -0.85, 0.08), (R(90), 0, R(90)), M['paint'], chassis)
-text('MARKING | IRON REQUIEM L', '"IRON REQUIEM"\nUNIT-06 // FIRE TEAM', 0.15,
-     (-1.372, -0.85, 0.08), (R(90), 0, R(-90)), M['paint'], chassis)
+# stencil, large, on the side panel (right in the picture; mirrored on the left)
+for s in (-1, 1):
+    side = 'R' if s > 0 else 'L'
+    rot = (R(90), 0, R(90) * s)
+    text('MARKING %s | IRON REQUIEM' % side, '"IRON REQUIEM"', 0.27, (s * 1.362, -0.2, 0.47),
+         rot, M['paint'], chassis)
+    text('MARKING %s | UNIT-06' % side, 'UNIT-06 // FIRE TEAM', 0.18, (s * 1.362, -0.2, 0.2),
+         rot, M['paint'], chassis)
 
-# side drum hatch with gear teeth (right side in the picture, mirrored)
+# spoked drum at the rear of each flank, below the engines
 for s in (-1, 1):
     side = 'L' if s < 0 else 'R'
-    drum = cyl('HULL %s | drum hatch' % side, 0.36, 0.14, (s * 1.42, 0.32, -0.16), M['gun'],
-               chassis, rot=(0, R(90), 0), bevel=0.025)
-    cyl('HULL %s | drum boss' % side, 0.17, 0.12, (0, 0, s * 0.09), M['steel'], drum, seg=24)
-    bm = bmesh.new()
-    for i in range(20):
-        a = 2 * math.pi * i / 20
-        bm_box(bm, (0.08, 0.08, 0.12), (0.38 * math.cos(a), 0.38 * math.sin(a), 0), (0, 0, a))
-    make_obj('HULL %s | drum teeth' % side, bm, M['steel'], drum, bevel=0.01)
+    drum = cyl('HULL %s | drum housing' % side, 0.46, 0.18, (s * 1.43, 0.95, -0.36), M['gun'], chassis,
+               rot=(0, R(90), 0), bevel=0.03)
+    cyl('HULL %s | drum face' % side, 0.39, 0.04, (0, 0, s * 0.09), M['black'], drum, seg=32)
     bm = bmesh.new()
     for i in range(8):
         a = 2 * math.pi * i / 8
-        bm_cyl(bm, 0.025, 0.05, (0.27 * math.cos(a), 0.27 * math.sin(a), s * 0.075), seg=8)
-    make_obj('HULL %s | drum bolts' % side, bm, M['rivet'], drum)
+        bm_box(bm, (0.36, 0.06, 0.06), (0.19 * math.cos(a), 0.19 * math.sin(a), s * 0.11), (0, 0, a))
+    bm_cyl(bm, 0.1, 0.1, (0, 0, s * 0.12), seg=20)
+    make_obj('HULL %s | drum spokes' % side, bm, M['steel'], drum, bevel=0.01)
+    tube('HULL %s | drum rim' % side, [(0.38 * math.cos(a), 0.38 * math.sin(a), s * 0.11)
+                                      for a in [2 * math.pi * i / 40 for i in range(40)]],
+         0.035, M['gun'], drum, closed=True)
 
-# hand rails: along the roof edges, and diagonally down each flank
+# hand rails: roof edges, front edges (top to bottom), U handles at the front corners
 for s in (-1, 1):
     side = 'L' if s < 0 else 'R'
-    pts = rounded_path([(s * 0.78, -1.95, 0.72), (s * 0.95, -1.75, 1.05), (s * 0.95, 1.55, 1.05),
-                        (s * 0.78, 1.8, 0.82)], r=0.15)
-    tube('RAIL %s | roof rail' % side, pts, 0.035, M['gun'], chassis)
-    for y in (-1.2, 0.0, 1.2):
-        cyl('RAIL %s | post' % side, 0.03, 0.2, (s * 0.95, y, 0.93), M['gun'], chassis, seg=12)
-pts = rounded_path([(-0.7, -2.28, 0.52), (-0.7, -2.48, 0.38), (0.7, -2.48, 0.38), (0.7, -2.28, 0.52)], r=0.1)
-tube('RAIL | nose bar', pts, 0.03, M['gun'], chassis)
+    tube('RAIL %s | roof rail' % side, rounded_path(
+        [(s * 0.6, -1.92, 1.12), (s * 0.78, -1.65, 1.44), (s * 0.78, 1.3, 1.44), (s * 0.6, 1.6, 1.15)],
+        r=0.15), 0.04, M['gun'], chassis)
+    for y in (-1.0, 0.2, 1.0):
+        cyl('RAIL %s | post' % side, 0.035, 0.24, (s * 0.78, y, 1.32), M['gun'], chassis, seg=12)
+    # long rail down the glacis edge to the prow, like the reference
+    tube('RAIL %s | glacis edge rail' % side, rounded_path(
+        [(s * 0.62, -0.95, 1.36), (s * 0.95, -1.12, 1.3), (s * 0.66, -2.42, -0.2), (s * 0.66, -2.58, -0.55),
+         (s * 0.55, -2.5, -0.9)], r=0.14), 0.042, M['gun'], chassis)
+    for p in ((s * 0.86, -1.6, 0.72), (s * 0.74, -2.15, 0.08)):
+        box('RAIL %s | bracket' % side, (0.09, 0.16, 0.09), p, M['gun'], chassis, bevel=0.01)
+    tube('RAIL %s | prow U handle' % side, rounded_path(
+        [(s * 0.2, -2.42, -0.8), (s * 0.2, -2.62, -0.8), (s * 0.48, -2.62, -0.8), (s * 0.48, -2.42, -0.8)],
+        r=0.06), 0.032, M['steel'], chassis)
+for x in (-0.3, 0.3):
+    cyl('HULL | tow hook', 0.07, 0.25, (x, -2.4, -0.98), M['steel'], chassis, rot=(0, R(90), 0), seg=16)
 
 # ---------------------------------------------------------------- turret
-tur = empty('TURRET | yaw pivot', chassis, (0, -0.35, 0.94))
-cyl('TURRET | bearing ring', 0.6, 0.14, (0, 0, 0.07), M['gun'], tur, bevel=0.02)
+tur = empty('TURRET | yaw pivot', chassis, (0, -0.3, 1.2))
+cyl('TURRET | bearing ring', 0.68, 0.14, (0, 0, 0.07), M['gun'], tur, bevel=0.02)
 bm = bmesh.new()
 tp = [(-0.42, 0.0), (0.42, 0.0), (0.55, 0.1), (0.55, 0.42), (0.36, 0.55), (-0.36, 0.55),
-      (-0.55, 0.42), (-0.55, 0.1)]  # (x, z) profile
-r0 = [bm.verts.new((x * 0.85, -0.7, z * 0.85)) for x, z in tp]
-r1 = [bm.verts.new((x, -0.45, z)) for x, z in tp]
-r2 = [bm.verts.new((x, 0.7, z)) for x, z in tp]
+      (-0.55, 0.42), (-0.55, 0.1)]
+TS = 1.15
+r0 = [bm.verts.new((x * 0.85 * TS, -0.72 * TS, z * 0.85 * TS)) for x, z in tp]
+r1 = [bm.verts.new((x * TS, -0.45 * TS, z * TS)) for x, z in tp]
+r2 = [bm.verts.new((x * TS, 0.7 * TS, z * TS)) for x, z in tp]
 for a, b in ((r0, r1), (r1, r2)):
     for i in range(len(tp)):
         bm.faces.new((a[i], a[(i + 1) % len(tp)], b[(i + 1) % len(tp)], b[i]))
 bm.faces.new(list(reversed(r0))); bm.faces.new(r2)
 bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 make_obj('TURRET | armoured housing', bm, M['armor'], tur, (0, 0, 0.12), bevel=0.04, segs=3)
-box('TURRET | top hatch', (0.45, 0.5, 0.06), (-0.18, 0.15, 0.7), M['armor2'], tur, bevel=0.02, rivets=True)
+box('TURRET | top hatch', (0.5, 0.55, 0.06), (-0.2, 0.15, 0.78), M['armor2'], tur, bevel=0.02, rivets=True)
 for s in (-1, 1):
-    box('TURRET | cheek plate', (0.05, 0.9, 0.32), (s * 0.57, 0.05, 0.4), M['armor2'], tur,
+    box('TURRET | cheek plate', (0.05, 1.0, 0.36), (s * 0.65, 0.05, 0.44), M['armor2'], tur,
         bevel=0.015, rivets=True, rivet_face=('+x' if s > 0 else '-x'))
-gun = empty('CANNON | elevation pivot', tur, (0, -0.68, 0.38), (R(-7), 0, 0))
-box('CANNON | mantlet', (0.5, 0.3, 0.4), (0, -0.05, 0), M['gun'], gun, bevel=0.05, rivets=True,
+gun = empty('CANNON | elevation pivot', tur, (0, -0.8, 0.42), (R(-6), 0, 0))
+box('CANNON | mantlet', (0.6, 0.35, 0.48), (0, -0.05, 0), M['gun'], gun, bevel=0.05, rivets=True,
     rivet_face='-y')
-cyl('CANNON | barrel', 0.075, 2.5, (0, -1.4, 0), M['steel'], gun, rot=(R(90), 0, 0), bevel=0.01)
-cyl('CANNON | thermal sleeve', 0.11, 0.8, (0, -0.55, 0), M['gun'], gun, rot=(R(90), 0, 0), bevel=0.015)
-cyl('CANNON | fume extractor', 0.12, 0.35, (0, -1.5, 0), M['gun'], gun, rot=(R(90), 0, 0), bevel=0.02)
-mb = box('CANNON | muzzle brake', (0.26, 0.42, 0.2), (0, -2.75, 0), M['gun'], gun, bevel=0.03)
-for k, y in enumerate((-0.09, 0.07)):
-    box('CANNON | brake port %d' % k, (0.3, 0.07, 0.1), (0, y, 0), M['black'], mb, bevel=0.0)
-# coax pipe + optic
-cyl('CANNON | coax gun', 0.03, 0.5, (0.2, -0.35, 0.1), M['gun'], gun, rot=(R(90), 0, 0), seg=12)
-box('TURRET | sight box', (0.2, 0.3, 0.18), (-0.35, -0.5, 0.65), M['gun'], tur, bevel=0.02)
-box('TURRET | sight glass', (0.14, 0.02, 0.09), (-0.35, -0.66, 0.65), M['glass'], tur, bevel=0.0)
+cyl('CANNON | barrel', 0.09, 2.0, (0, -1.2, 0), M['steel'], gun, rot=(R(90), 0, 0), bevel=0.01)
+cyl('CANNON | thermal sleeve', 0.13, 0.8, (0, -0.55, 0), M['gun'], gun, rot=(R(90), 0, 0), bevel=0.015)
+cyl('CANNON | fume extractor', 0.15, 0.35, (0, -1.3, 0), M['gun'], gun, rot=(R(90), 0, 0), bevel=0.02)
+mb = box('CANNON | muzzle brake', (0.3, 0.45, 0.24), (0, -2.32, 0), M['gun'], gun, bevel=0.03)
+for k, y in enumerate((-0.1, 0.08)):
+    box('CANNON | brake port %d' % k, (0.34, 0.08, 0.12), (0, y, 0), M['black'], mb, bevel=0.0)
+cyl('CANNON | coax gun', 0.035, 0.55, (0.24, -0.38, 0.12), M['gun'], gun, rot=(R(90), 0, 0), seg=12)
+box('TURRET | sight box', (0.22, 0.32, 0.2), (-0.4, -0.55, 0.74), M['gun'], tur, bevel=0.02)
+box('TURRET | sight glass', (0.15, 0.02, 0.1), (-0.4, -0.72, 0.74), M['glass'], tur, bevel=0.0)
 
-def rocket_pod(name, parent, loc, cols, rows, size, cell=0.17, red=False, rot=(0, 0, 0)):
+def rocket_pod(name, parent, loc, cols, rows, size, red=False, rot=(0, 0, 0), brace=0):
     pod = box(name, size, loc, M['armor2'], parent, rot=rot, bevel=0.035, rivets=True,
               rivet_face='+z', spacing=0.15)
     face = -size[1] / 2
@@ -620,212 +680,301 @@ def rocket_pod(name, parent, loc, cols, rows, size, cell=0.17, red=False, rot=(0
             bm_cyl(bm_t, rad * 1.25, 0.06, (x, face - 0.02, z), (R(90), 0, 0), seg=20)
             bm_cyl(bm_i, rad, 0.02, (x, face - 0.045, z), (R(90), 0, 0), seg=20)
             if red:
-                bm_ball(bm_r, rad * 0.75, (x, face - 0.04, z), seg=12)
+                bm_ball(bm_r, rad * 0.8, (x, face - 0.04, z), seg=12)
     make_obj(name + ' launch tubes', bm_t, M['gun'], pod, bevel=0.008)
     make_obj(name + ' tube bores', bm_i, M['black'], pod)
     if red:
         make_obj(name + ' warheads', bm_r, M['red'], pod)
-    # side bracket
+    if brace:  # X brace straps on the outer side face
+        diag = math.atan2(size[2], size[1])
+        for sgn in (-1, 1):
+            box(name + ' brace', (0.03, math.hypot(size[1], size[2]) * 0.92, 0.06),
+                (brace * (size[0] / 2 + 0.015), 0, 0), M['gun'], pod, rot=(sgn * diag, 0, 0), bevel=0.008)
+        box(name + ' side frame', (0.02, size[1] * 0.95, size[2] * 0.95), (brace * (size[0] / 2 + 0.005), 0, 0),
+            M['armor'], pod, bevel=0.01)
     return pod
 
-rocket_pod('WEAPON | turret rocket pod', tur, (0.12, 0.35, 1.0), 2, 2, (0.75, 0.95, 0.6), red=True)
-box('WEAPON | turret pod mount', (0.2, 0.3, 0.25), (0.12, 0.4, 0.65), M['gun'], tur, bevel=0.02)
-for s in (-1, 1):
+rocket_pod('WEAPON | turret rocket pod', tur, (0.34, 0.45, 1.2), 2, 2, (1.0, 1.15, 0.74), red=True,
+           rot=(R(-6), 0, R(-8)))
+box('WEAPON | turret pod mount', (0.24, 0.3, 0.36), (0.34, 0.55, 0.78), M['gun'], tur, bevel=0.02)
+# asymmetric shoulder pods: left one forward, right one aft beside the engines (as in the picture)
+for s, y in ((-1, -1.1), (1, 0.55)):
     side = 'L' if s < 0 else 'R'
-    arm = box('WEAPON %s | pod pylon' % side, (0.35, 0.45, 0.22), (s * 1.42, -1.25, 0.52), M['gun'],
-              chassis, bevel=0.03)
-    rocket_pod('WEAPON %s | shoulder rocket pod' % side, chassis, (s * 1.7, -1.3, 0.62), 2, 3,
-               (0.55, 0.8, 0.78))
-cyl('COMMS | antenna mast A', 0.018, 1.6, (-0.4, 0.55, 1.65), M['gun'], tur, seg=8)
-cyl('COMMS | antenna mast B', 0.014, 1.1, (-0.62, 1.8, 1.5), M['gun'], chassis, seg=8)
-ball('COMMS | antenna tip', 0.035, (-0.4, 0.55, 2.45), M['orange'], tur, seg=10)
+    box('WEAPON %s | pod pylon' % side, (0.4, 0.5, 0.3), (s * 1.42, y, 0.95), M['gun'], chassis, bevel=0.03)
+    rocket_pod('WEAPON %s | shoulder rocket pod' % side, chassis, (s * 1.84, y, 1.15), 2, 3,
+               (0.8, 0.9, 0.95), brace=s)
+cyl('COMMS | antenna mast A', 0.018, 1.6, (-0.45, 0.6, 1.75), M['gun'], tur, seg=8)
+cyl('COMMS | antenna mast B', 0.014, 1.1, (-0.62, 1.7, 1.75), M['gun'], chassis, seg=8)
+ball('COMMS | antenna tip', 0.035, (-0.45, 0.6, 2.55), M['orange'], tur, seg=10)
 
 # ---------------------------------------------------------------- rear engines (both flanks)
 for s in (-1, 1):
     side = 'L' if s < 0 else 'R'
-    for k, z in enumerate((0.82, 0.26)):
-        eng = cyl('ENGINE %s%d | nacelle' % (side, k), 0.33, 1.5, (s * 1.68, 1.4, z), M['gun'],
+    for k, z in enumerate((0.8, -0.05)):
+        eng = cyl('ENGINE %s%d | nacelle' % (side, k), 0.42, 1.3, (s * 1.86, 1.95, z), M['gun'],
                   chassis, rot=(R(90), 0, 0), bevel=0.03)
-        cyl('ENGINE %s%d | front cowl' % (side, k), 0.36, 0.25, (0, 0, 0.72), M['armor'], eng, bevel=0.03)
-        for j, zz in enumerate((-0.2, 0.2)):
-            cyl('ENGINE %s%d | band %d' % (side, k, j), 0.345, 0.07, (0, 0, zz), M['steel'], eng, bevel=0.01)
-        cyl('ENGINE %s%d | nozzle' % (side, k), 0.3, 0.35, (0, 0, -0.9), M['steel'], eng,
-            radius2=0.25, bevel=0.015)
-        cyl('ENGINE %s%d | nozzle heat' % (side, k), 0.22, 0.05, (0, 0, -1.07), M['glow'], eng)
-    box('ENGINE %s | mount plate' % side, (0.25, 1.1, 0.95), (s * 1.42, 1.4, 0.55), M['armor2'],
+        cyl('ENGINE %s%d | front cowl' % (side, k), 0.45, 0.25, (0, 0, 0.6), M['armor'], eng, bevel=0.03)
+        for j, zz in enumerate((-0.15, 0.25)):
+            cyl('ENGINE %s%d | band %d' % (side, k, j), 0.435, 0.07, (0, 0, zz), M['steel'], eng, bevel=0.01)
+        cyl('ENGINE %s%d | nozzle' % (side, k), 0.41, 0.3, (0, 0, -0.78), M['gun'], eng,
+            radius2=0.36, bevel=0.015)
+        cyl('ENGINE %s%d | nozzle heat' % (side, k), 0.3, 0.05, (0, 0, -0.92), M['glow'], eng)
+        tube('ENGINE %s%d | glowing rim' % (side, k), [(0.385 * math.cos(a), 0.385 * math.sin(a), -0.94)
+             for a in [2 * math.pi * i / 40 for i in range(40)]], 0.025, M['glow'], eng, closed=True)
+    box('ENGINE %s | mount plate' % side, (0.2, 1.2, 1.4), (s * 1.45, 1.85, 0.38), M['armor2'],
         chassis, bevel=0.03, rivets=True, rivet_face=('+x' if s > 0 else '-x'))
-    # fuel lines
     tube('ENGINE %s | fuel line' % side,
-         rounded_path([(s * 1.35, 0.6, 0.3), (s * 1.5, 0.7, 0.3), (s * 1.5, 0.75, 0.62)], 0.08),
+         rounded_path([(s * 1.4, 0.95, 0.3), (s * 1.55, 1.05, 0.3), (s * 1.55, 1.15, 0.6)], 0.08),
          0.035, M['steel'], chassis)
 
 # ---------------------------------------------------------------- legs
-L1, L2 = 1.6, 1.7            # thigh, shin length
-ANKLE_TO_WHEEL = 0.62        # ankle sits this far above the wheel centre
-WHEEL_R = 0.68
-HIP_OFFSET = (1.05, 1.3, -0.35)
+# Reference: hip under the lower chamfer -> short thigh rising to a HIGH knee (~2.0 m) ->
+# big pauldron on the shin -> vertical boot skirt -> segmented wheel that turns into a claw.
+L1, L2 = 1.6, 1.8                  # femur, tibia (tarantula: high knee, splayed shin)
+HIP_OFFSET = (1.02, 1.45, -0.85)
+ANKLE_TO_WHEEL = 0.38
+N_SHOES = 20
+SHOE_RM = 0.42                     # wheel radius at the shoe centres
+SHOE_H, TOOTH_H = 0.17, 0.08
+CIRCLE_CENTER_Z = SHOE_RM + SHOE_H / 2 + TOOTH_H
+
+def _teardrop(rm, rc_ratio=0.8, tip_extra=0.26):
+    """Pointed-down drop with the same perimeter as the wheel circle, so the
+    segments only shift: no gaps, no overlap."""
+    P = 2 * math.pi * rm; rc = rc_ratio * rm; zt = -(rm + tip_extra)
+    per = lambda zc: (2 * rc * (math.pi - math.acos(rc / (zc - zt))) + 2 * math.sqrt((zc - zt) ** 2 - rc * rc))
+    lo, hi = zt + rc + 1e-5, rm * 3
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if per(mid) < P else (lo, mid)
+    zc = (lo + hi) / 2
+    g = math.acos(rc / (zc - zt))
+    return dict(P=P, rc=rc, zc=zc, zt=zt, g=g, A=rc * (math.pi - g), Ll=math.sqrt((zc - zt) ** 2 - rc * rc))
+
+TD = _teardrop(SHOE_RM)
+WALKER_CENTER_Z = -TD['zt'] + SHOE_H / 2 + TOOTH_H
+
+def shoe_circle(i):
+    a = 2 * math.pi * i / N_SHOES
+    return Vector((0, -SHOE_RM * math.sin(a), SHOE_RM * math.cos(a))), a
+
+def shoe_drop(i):
+    s = TD['P'] * i / N_SHOES
+    rc, zc, zt, g, A, Ll = TD['rc'], TD['zc'], TD['zt'], TD['g'], TD['A'], TD['Ll']
+    arc = lambda a: Vector((0, -rc * math.sin(a), zc + rc * math.cos(a)))
+    tip = Vector((0, 0, zt))
+    if s <= A:
+        a = s / rc; return arc(a), a
+    if s <= A + Ll:
+        u = (s - A) / Ll; t1 = arc(math.pi - g)
+        return t1.lerp(tip, u), math.pi - g + g * smooth((u - 0.7) / 0.3)
+    if s <= A + 2 * Ll:
+        u = (s - A - Ll) / Ll; t2 = arc(math.pi + g)
+        return tip.lerp(t2, u), math.pi + g - g * smooth((0.3 - u) / 0.3)
+    a = math.pi + g + (s - A - 2 * Ll) / rc
+    return arc(a), a
 
 # chassis heights + foot targets (ankle position, world) for both modes
-CHASSIS_Z = {'wheel': 2.05, 'walker': 3.0}
-FOOT = {'wheel': (2.15, 2.3), 'walker': (3.0, 2.75)}
-ANKLE_Z = WHEEL_R + ANKLE_TO_WHEEL
+CHASSIS_Z = {'wheel': 0.85 + HULL_H / 2, 'walker': 1.3 + HULL_H / 2}
+FOOT = {'wheel': {-1: (2.3, 3.1), 1: (2.45, 2.85)}, 'walker': {-1: (2.25, 3.15), 1: (2.45, 2.85)}}
+ANKLE_ZS = {'wheel': CIRCLE_CENTER_Z + ANKLE_TO_WHEEL, 'walker': WALKER_CENTER_Z + ANKLE_TO_WHEEL}
 
-def plate_stack(prefix, parent, length, width, base_z, count, mat, tilt=R(6)):
-    """Overlapping armour plates along +X, like the layered thigh/shin armour."""
+def smooth(t):
+    t = max(0.0, min(1.0, t)); return t * t * (3 - 2 * t)
+
+def lerp(a, b, t): return a + (b - a) * t
+
+def loft(name, parent, rings, mat, n_exp=5.0, seg=32, crest=0.0, rivet_rings=(), smooth_=True):
+    """Solid segment lofted along local X through rounded-square (superellipse) sections.
+    rings: [(x, half_width, half_height, z_offset), ...]. crest adds a soft ridge on top."""
+    bm = bmesh.new()
+    loops = []
+    def ring_pts(x, w, h, zo):
+        pts = []
+        for k in range(seg):
+            t = 2 * math.pi * k / seg
+            c, s_ = math.cos(t), math.sin(t)
+            y = w * math.copysign(abs(c) ** (2 / n_exp), c)
+            z = h * math.copysign(abs(s_) ** (2 / n_exp), s_) + crest * max(0.0, s_) ** 12
+            pts.append(Vector((x, y, z + zo)))
+        return pts
+    for x, w, h, zo in rings:
+        loops.append([bm.verts.new(p) for p in ring_pts(x, w, h, zo)])
+    for a, b in zip(loops, loops[1:]):
+        for k in range(seg):
+            f = bm.faces.new((a[k], a[(k + 1) % seg], b[(k + 1) % seg], b[k])); f.smooth = smooth_
+    bm.faces.new(list(reversed(loops[0]))); bm.faces.new(loops[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    o = make_obj(name, bm, mat, parent, bevel=0.012, segs=2)
+    pts = []
+    for ri in rivet_rings:
+        x, w, h, zo = rings[ri]
+        pts += [p for k, p in enumerate(ring_pts(x, w * 1.004, h * 1.004, zo)) if k % 2 == 0]
+    if pts:
+        _rivets(name + ' rivets', o, pts, r=0.024)
+    return o
+
+def sheaths(prefix, parent, x0, x1, w0, h0, w1, h1, count, mats, zo=0.0, crest=0.05, bow=0.04):
+    """Overlapping armour sheaths along a limb segment, like the plates of an arthropod leg:
+    each sheath starts tucked in and ends in a flared lip that overlaps the next one."""
+    objs = []
+    step = (x1 - x0) / count
     for i in range(count):
-        ln = length / count * 1.35
-        x = length * (i + 0.5) / count
-        box('%s plate %d' % (prefix, i), (ln, width, 0.07), (x, 0, base_z + 0.02 * i),
-            mat, parent, rot=(0, -tilt, 0), bevel=0.025, rivets=True, spacing=0.15)
+        a, b = x0 + step * i - 0.06, x0 + step * (i + 1) + 0.02
+        def size(x, k):
+            t = (x - x0) / (x1 - x0)
+            return lerp(w0, w1, t) * k, lerp(h0, h1, t) * k
+        rings = []
+        for j, (x, k) in enumerate(((a, 0.93), (a + 0.06, 0.97), ((a + b) / 2, 1.0 + bow), (b - 0.07, 1.03),
+                                    (b - 0.02, 1.06), (b, 1.02))):
+            w, h = size(x, k)
+            rings.append((x, w, h, zo))
+        o = loft('%s sheath %d' % (prefix, i), parent, rings, mats[i % len(mats)], crest=crest,
+                 rivet_rings=(1, 4))
+        objs.append(o)
+        # layered plates on top and both sides: square, slightly curved, riveted
+        wm, hm = size((a + b) / 2, 1.0 + bow)
+        ln = (b - a) * 0.86
+        pm = mats[(i + 1) % len(mats)]
+        facet_plate('%s plate top %d' % (prefix, i), o, ln, wm * 2.1, pm, ((a + b) / 2 + 0.03, 0, zo + hm + 0.04),
+                    (1, 0, -0.06), (0.06, 0, 1), ridge=0.09, thick=0.05, taper=-0.08, spacing=0.14, clip=0.22)
+        for sg in (-1, 1):
+            facet_plate('%s plate side %d' % (prefix, i), o, ln * 0.92, hm * 1.8, pm,
+                        ((a + b) / 2, sg * (wm + 0.035), zo), (1, 0, 0), (0, sg, 0),
+                        ridge=0.05, thick=0.045, taper=-0.06, spacing=0.14, clip=0.22)
+    return objs
 
 def build_leg(tag, sx, sy):
     hip_local = Vector((sx * HIP_OFFSET[0], sy * HIP_OFFSET[1], HIP_OFFSET[2]))
-    # hip housing fixed to the hull
-    mount = box('LEG %s | hip housing' % tag, (0.55, 0.7, 0.6), hip_local + Vector((-sx * 0.1, 0, 0.05)),
-                M['armor2'], chassis, bevel=0.05, rivets=True, rivet_face='+z')
-    cyl('LEG %s | hip bearing' % tag, 0.36, 0.25, hip_local + Vector((0, 0, -0.25)), M['gun'], chassis,
-        bevel=0.02)
+    box('LEG %s | hip bracket' % tag, (0.5, 0.75, 0.55), hip_local + Vector((-sx * 0.05, 0, 0.12)),
+        M['gun'], chassis, bevel=0.04)
     hip = empty('LEG %s | hip yaw' % tag, chassis, hip_local)
-    ball('LEG %s | shoulder ball' % tag, 0.3, (0, 0, 0), M['steel'], hip)
+    hd = cyl('LEG %s | hip drum' % tag, 0.34, 0.8, (0, 0, 0), M['gun'], hip, rot=(R(90), 0, 0), bevel=0.03)
+    for s in (-1, 1):
+        cyl('LEG %s | hip cap' % tag, 0.24, 0.08, (0, 0, s * 0.43), M['steel'], hd, bevel=0.02)
+        cyl('LEG %s | hip bolt' % tag, 0.08, 0.05, (0, 0, s * 0.48), M['rivet'], hd, seg=12)
+    # femur: rises steeply to a high knee; thickens toward the knee like a tarantula's
     thigh = empty('LEG %s | thigh pitch' % tag, hip)
-    # thigh: core beam, side plates, layered top armour, hydraulic ram underneath
-    box('LEG %s | thigh beam' % tag, (L1, 0.34, 0.3), (L1 / 2, 0, 0), M['gun'], thigh, bevel=0.04)
-    for s in (-1, 1):
-        box('LEG %s | thigh side plate' % tag, (L1 * 0.8, 0.06, 0.42), (L1 * 0.5, s * 0.21, 0.02),
-            M['armor'], thigh, bevel=0.02, rivets=True, rivet_face=('+y' if s > 0 else '-y'))
-    plate_stack('LEG %s | thigh armour' % tag, thigh, L1 * 0.92, 0.62, 0.2, 3, M['armor'])
-    box('LEG %s | thigh crest' % tag, (L1 * 0.55, 0.1, 0.1), (L1 * 0.45, 0, 0.34), M['armor2'], thigh,
-        bevel=0.02)
-    cyl('LEG %s | thigh ram cylinder' % tag, 0.08, 0.8, (0.55, 0, -0.27), M['gun'], thigh,
-        rot=(0, R(90), 0), seg=16)
-    cyl('LEG %s | thigh ram rod' % tag, 0.045, 0.75, (1.15, 0, -0.27), M['steel'], thigh,
-        rot=(0, R(90), 0), seg=12)
+    sheaths('LEG %s | femur' % tag, thigh, 0.2, L1 - 0.25, 0.27, 0.25, 0.36, 0.33, 3,
+            (M['armor'], M['armor2']), zo=0.04)
+    cyl('LEG %s | femur ram cylinder' % tag, 0.08, 0.6, (0.45, 0, -0.36), M['gun'], thigh, rot=(0, R(90), 0), seg=16)
+    cyl('LEG %s | femur ram rod' % tag, 0.045, 0.6, (0.98, 0, -0.36), M['steel'], thigh, rot=(0, R(90), 0), seg=12)
+    tube('LEG %s | femur hose' % tag, rounded_path([(0.1, 0.22, -0.2), (0.7, 0.3, -0.42), (1.3, 0.24, -0.25)], 0.15),
+         0.028, M['black'], thigh)
     knee = empty('LEG %s | knee pitch' % tag, thigh, (L1, 0, 0))
-    kd = cyl('LEG %s | knee drum' % tag, 0.3, 0.55, (0, 0, 0), M['gun'], knee, rot=(R(90), 0, 0), bevel=0.03)
+    kd = cyl('LEG %s | knee drum' % tag, 0.33, 0.96, (0, 0, 0), M['gun'], knee, rot=(R(90), 0, 0), bevel=0.03)
     for s in (-1, 1):
-        cyl('LEG %s | knee cap' % tag, 0.2, 0.1, (0, 0, s * 0.31), M['steel'], kd, bevel=0.02)
-        cyl('LEG %s | knee bolt' % tag, 0.07, 0.06, (0, 0, s * 0.38), M['orange'], kd, seg=12)
-    # shin: heavier, layered plates on the outside, ram on the inside
-    box('LEG %s | shin beam' % tag, (L2, 0.44, 0.38), (L2 / 2, 0, 0), M['gun'], knee, bevel=0.05)
-    for s in (-1, 1):
-        box('LEG %s | shin side plate' % tag, (L2 * 0.75, 0.07, 0.55), (L2 * 0.45, s * 0.27, 0.03),
-            M['armor'], knee, bevel=0.02, rivets=True, rivet_face=('+y' if s > 0 else '-y'))
-    plate_stack('LEG %s | shin armour' % tag, knee, L2 * 0.85, 0.7, 0.24, 4, M['armor2'], tilt=R(4))
-    cyl('LEG %s | shin ram cylinder' % tag, 0.09, 0.8, (0.6, 0, -0.3), M['gun'], knee, rot=(0, R(90), 0), seg=16)
-    cyl('LEG %s | shin ram rod' % tag, 0.05, 0.7, (1.25, 0, -0.3), M['steel'], knee, rot=(0, R(90), 0), seg=12)
-    tube('LEG %s | hydraulic hose' % tag,
-         rounded_path([(0.2, 0.2, -0.15), (0.05, 0.3, -0.35), (-0.25, 0.3, -0.1)], 0.08), 0.025,
-         M['black'], knee)
+        cyl('LEG %s | knee cap' % tag, 0.25, 0.1, (0, 0, s * 0.51), M['steel'], kd, bevel=0.02)
+        cyl('LEG %s | knee bolt' % tag, 0.09, 0.06, (0, 0, s * 0.58), M['rivet'], kd, seg=12)
+    # patella: a rounded cap over the top of the knee
+    loft('LEG %s | patella' % tag, knee, [(-0.42, 0.3, 0.26, 0.2), (-0.3, 0.38, 0.32, 0.22), (0.0, 0.42, 0.36, 0.24),
+                                          (0.3, 0.38, 0.32, 0.2), (0.4, 0.3, 0.24, 0.17)],
+         M['armor2'], crest=0.06, rivet_rings=(1, 3))
+    # tibia: long, flaring toward the foot. The last sheath is the hood over the claw and
+    # telescopes up the shin in wheel mode.
+    sheaths('LEG %s | tibia' % tag, knee, 0.3, L2 - 0.35, 0.34, 0.31, 0.46, 0.42, 3,
+            (M['armor'], M['armor2']), zo=0.03)
+    hood = empty('FOOT %s | hood slide' % tag, knee, size=0.15)
+    loft('LEG %s | tibia hood' % tag, hood,
+         [(L2 - 0.45, 0.44, 0.4, 0.03), (L2 - 0.38, 0.48, 0.44, 0.03), (L2 - 0.05, 0.53, 0.5, 0.04),
+          (L2 + 0.22, 0.56, 0.52, 0.05), (L2 + 0.3, 0.6, 0.55, 0.05), (L2 + 0.34, 0.56, 0.5, 0.05)],
+         M['armor'], crest=0.06, rivet_rings=(1, 4))
+    box('FOOT %s | lock pin' % tag, (0.12, 0.12, 0.06), (L2 + 0.1, 0.3, 0.6), M['orange'], hood, bevel=0.01)
+    facet_plate('FOOT %s | hood plate top' % tag, hood, 0.72, 1.2, M['armor2'], (L2 - 0.02, 0, 0.6),
+                (1, 0, -0.1), (0.1, 0, 1), ridge=0.11, thick=0.05, taper=-0.1, clip=0.25)
+    for sg in (-1, 1):
+        facet_plate('FOOT %s | hood plate side' % tag, hood, 0.7, 0.95, M['armor2'], (L2 - 0.02, sg * 0.6, 0.05),
+                    (1, 0, 0), (0, sg, 0), ridge=0.06, thick=0.05, taper=-0.1, clip=0.25)
+        # claw guards: hang past the hood and wrap the claw, like the plates around the reference's feet
+        facet_plate('FOOT %s | claw guard' % tag, hood, 0.42, 0.8, M['armor'], (L2 + 0.4, sg * 0.53, 0.02),
+                    (1, sg * 0.02, 0), (0, sg, 0), ridge=0.07, thick=0.05, taper=0.2, clip=0.3)
+    cyl('LEG %s | tibia ram cylinder' % tag, 0.085, 0.7, (0.55, 0, -0.38), M['gun'], knee, rot=(0, R(90), 0), seg=16)
+    cyl('LEG %s | tibia ram rod' % tag, 0.05, 0.6, (1.15, 0, -0.38), M['steel'], knee, rot=(0, R(90), 0), seg=12)
+    tube('LEG %s | tibia hose' % tag,
+         rounded_path([(-0.2, 0.35, -0.1), (0.3, 0.42, -0.35), (1.0, 0.38, -0.3)], 0.12), 0.03, M['black'], knee)
+
     ankle = empty('LEG %s | ankle pitch' % tag, knee, (L2, 0, 0))
     foot = empty('FOOT %s | upright' % tag, ankle)
     ball('FOOT %s | ankle ball' % tag, 0.27, (0, 0, 0), M['steel'], foot)
-    cyl('FOOT %s | ankle collar' % tag, 0.3, 0.14, (0, 0, -0.18), M['gun'], foot, bevel=0.02)
-    # yoke straddling the wheel
     for s in (-1, 1):
-        box('FOOT %s | yoke arm' % tag, (0.08, 0.4, ANKLE_TO_WHEEL + 0.1), (s * 0.46, 0, -ANKLE_TO_WHEEL / 2 - 0.05),
-            M['gun'], foot, bevel=0.02)
-    box('FOOT %s | yoke bridge' % tag, (1.0, 0.4, 0.1), (0, 0, -0.27), M['gun'], foot, bevel=0.02)
+        box('FOOT %s | yoke arm' % tag, (0.07, 0.36, ANKLE_TO_WHEEL + 0.1),
+            (s * 0.44, 0, -ANKLE_TO_WHEEL / 2 - 0.05), M['gun'], foot, bevel=0.02)
+    box('FOOT %s | yoke bridge' % tag, (0.95, 0.36, 0.1), (0, 0, -0.18), M['gun'], foot, bevel=0.02)
 
-    # wheel: hub + one merged ring of tread shoes and cleats (axis = X, rolls along Y)
+    # segmented wheel: hub + 20 separate shoes, each with a chisel tooth (the claw)
     wheel = empty('WHEEL %s | spin' % tag, foot, (0, 0, -ANKLE_TO_WHEEL))
-    cyl('WHEEL %s | hub' % tag, 0.4, 0.7, (0, 0, 0), M['gun'], wheel, rot=(0, R(90), 0), bevel=0.03)
+    hub = cyl('WHEEL %s | hub' % tag, 0.3, 0.62, (0, 0, 0), M['gun'], wheel, rot=(0, R(90), 0), bevel=0.03)
     for s in (-1, 1):
-        cyl('WHEEL %s | hub cap' % tag, 0.2, 0.08, (s * 0.38, 0, 0), M['steel'], wheel, rot=(0, R(90), 0))
-    bm = bmesh.new(); count = 20
-    for i in range(count):
-        a = 2 * math.pi * i / count
-        c = (0, -(WHEEL_R - 0.08) * math.sin(a), (WHEEL_R - 0.08) * math.cos(a))
-        bm_box(bm, (0.74, 0.19, 0.17), c, (a, 0, 0))
-        c2 = (0, -(WHEEL_R - 0.01) * math.sin(a), (WHEEL_R - 0.01) * math.cos(a))
-        bm_box(bm, (0.12, 0.13, 0.05), (0.2, *c2[1:]), (a, 0, 0), mat_index=1)
-        bm_box(bm, (0.12, 0.13, 0.05), (-0.2, *c2[1:]), (a, 0, 0), mat_index=1)
-    make_obj('WHEEL %s | segmented tread' % tag, bm, [M['tread'], M['steel']], wheel, bevel=0.02)
-    wheel.driver_add('rotation_euler', 0).driver.expression = '-0.35*min(frame,24)'
-
-    # armour "boot": curved, crowned shells shingled around the wheel (pivot = wheel centre)
-    petals = []
-    walker_angles = [-112, -75, -38, 0, 38, 75, 112]   # front is positive
-    wheel_angles = [-33, -22, -11, 0, 11, 22, 33]
-    for j, (aw, ah) in enumerate(zip(walker_angles, wheel_angles)):
-        piv = empty('FOOT %s | petal pivot %d' % (tag, j), foot, (0, 0, -ANKLE_TO_WHEEL), size=0.1)
-        petal_shell('FOOT %s | boot shell %d' % (tag, j), piv,
-                    radius=WHEEL_R + 0.1 + 0.024 * j, span=R(46), width=1.14 - 0.03 * (j % 2),
-                    mat=M['armor'] if j % 2 else M['armor2'], lip=0.03 if j in (0, 6) else 0.022)
-        petals.append((piv, R(aw), R(ah)))
-    # outer cheek armour: three overlapping domed scales per side, on a sliding carrier
-    cheeks = []
-    for s in (-1, 1):
-        ch = empty('FOOT %s | cheek carrier %s' % (tag, 'in' if s * sx < 0 else 'out'), foot,
-                   (0, 0, -ANKLE_TO_WHEEL + 0.2), size=0.15)
-        for k, (dz, ang, dy, hy, hz) in enumerate(((0.34, -14, -0.05, 0.6, 0.3),
-                                                   (0.0, 0, 0.08, 0.68, 0.33),
-                                                   (-0.33, 12, -0.02, 0.56, 0.28))):
-            dome_scale('FOOT %s | cheek scale %d' % (tag, k), ch, s, hy, hz,
-                       base=0.56 + 0.04 * (2 - k), loc=(0, dy, dz), rot=(R(ang), s * R(-6), 0),
-                       mat=M['armor2'] if k % 2 else M['armor'])
-        box('FOOT %s | cheek lock pin' % tag, (0.05, 0.12, 0.12), (s * 0.72, -0.45, 0.36), M['orange'], ch,
-            bevel=0.01)
-        cheeks.append(ch)
-    return dict(hip=hip, thigh=thigh, knee=knee, ankle=ankle, foot=foot, petals=petals, cheeks=cheeks,
+        cyl('WHEEL %s | hub cap' % tag, 0.18, 0.08, (0, 0, s * 0.33), M['steel'], hub, bevel=0.015)
+    shoes = []
+    for i in range(N_SHOES):
+        bm = bmesh.new()
+        bm_box(bm, (0.62, 0.15, SHOE_H), (0, 0, 0))
+        for x in (-0.33, 0.33):
+            bm_box(bm, (0.04, 0.12, 0.12), (x, 0, -0.02), mat_index=1)
+        v = bmesh.ops.create_cone(bm, cap_ends=True, segments=4, radius1=0.1, radius2=0.015, depth=TOOTH_H)['verts']
+        bmesh.ops.transform(bm, matrix=Matrix.Translation((0, 0, SHOE_H / 2 + TOOTH_H / 2)) @
+                            Matrix.Rotation(R(45), 4, 'Z') @ Matrix.Diagonal((2.4, 0.9, 1, 1)), verts=v)
+        for f in {f for vv in v for f in vv.link_faces}:
+            f.material_index = 1
+        shoes.append(make_obj('WHEEL %s | segment %02d' % (tag, i), bm, [M['tread'], M['steel']], wheel, bevel=0.012))
+    wheel.driver_add('rotation_euler', 0).driver.expression = '-0.785398*min(frame,24)'  # 3 full turns
+    return dict(hip=hip, thigh=thigh, knee=knee, ankle=ankle, foot=foot, shoes=shoes, hood=hood,
                 hip_local=hip_local, sx=sx, sy=sy)
 
 legs = [build_leg(('L' if sx < 0 else 'R') + ('_F' if sy < 0 else '_R'), sx, sy)
         for sx in (-1, 1) for sy in (-1, 1)]
 
 # ---------------------------------------------------------------- IK pose + animation
-def smooth(t):
-    t = max(0.0, min(1.0, t)); return t * t * (3 - 2 * t)
-
-def lerp(a, b, t): return a + (b - a) * t
-
 def pose(t):
     """t=0 wheel mode, t=1 walker mode. Sets every rig transform."""
     cz = lerp(CHASSIS_Z['wheel'], CHASSIS_Z['walker'], t)
     chassis.location = (0, 0, cz)
+    ankle_z = lerp(ANKLE_ZS['wheel'], ANKLE_ZS['walker'], t)
     for lg in legs:
-        fx = lerp(FOOT['wheel'][0], FOOT['walker'][0], t) * lg['sx']
-        fy = lerp(FOOT['wheel'][1], FOOT['walker'][1], t) * lg['sy']
+        fw, fk = FOOT['wheel'][lg['sy']], FOOT['walker'][lg['sy']]      # front / rear feet differ
+        fx = lerp(fw[0], fk[0], t) * lg['sx']
+        fy = lerp(fw[1], fk[1], t) * lg['sy']
         hip = lg['hip_local'] + Vector((0, 0, cz))
         dx, dy = fx - hip.x, fy - hip.y
-        d = math.hypot(dx, dy); h = hip.z - ANKLE_Z
+        d = math.hypot(dx, dy); h = hip.z - ankle_z
         D = min(math.hypot(d, h), L1 + L2 - 1e-3)
         phi = math.atan2(h, d)
         alpha = math.acos(max(-1, min(1, (L1 * L1 + D * D - L2 * L2) / (2 * L1 * D))))
         beta = math.acos(max(-1, min(1, (L1 * L1 + L2 * L2 - D * D) / (2 * L1 * L2))))
         a1 = phi - alpha            # thigh pitch (positive = down), knee bends up
-        a2 = math.pi - beta         # knee pitch
+        a2 = math.pi - beta
         yaw = math.atan2(dy, dx)
         lg['hip'].rotation_euler = (0, 0, yaw)
         lg['thigh'].rotation_euler = (0, a1, 0)
         lg['knee'].rotation_euler = (0, a2, 0)
         lg['ankle'].rotation_euler = (0, -(a1 + a2), 0)
         lg['foot'].rotation_euler = (0, 0, -yaw)
-        for piv, aw, ah in lg['petals']:
-            piv.rotation_euler = (lerp(ah, aw, t), 0, 0)
-            piv.location = (0, 0, -ANKLE_TO_WHEEL + lerp(0.32, 0.0, t))
-        for ch in lg['cheeks']:
-            ch.location.z = -ANKLE_TO_WHEEL + 0.2 + lerp(0.6, 0.0, t)
+        # wheel segments: circle -> pointed drop (claw). Same perimeter, they only shift.
+        for i, sh in enumerate(lg['shoes']):
+            (pc, ac), (pd, ad) = shoe_circle(i), shoe_drop(i)
+            sh.location = pc.lerp(pd, t)
+            sh.rotation_euler = (lerp(ac, ad, t), 0, 0)
+        lg['hood'].location = (lerp(-0.5, 0.0, t), 0, 0)     # hood telescopes up the shin in wheel mode
 
 def key_all(frame):
     chassis.keyframe_insert('location', frame=frame)
     for lg in legs:
         for k in ('hip', 'thigh', 'knee', 'ankle', 'foot'):
             lg[k].keyframe_insert('rotation_euler', frame=frame)
-        for piv, _, _ in lg['petals']:
-            piv.keyframe_insert('rotation_euler', frame=frame)
-            piv.keyframe_insert('location', frame=frame)
-        for ch in lg['cheeks']:
-            ch.keyframe_insert('location', frame=frame)
+        for sh in lg['shoes']:
+            sh.keyframe_insert('location', frame=frame)
+            sh.keyframe_insert('rotation_euler', frame=frame)
+        lg['hood'].keyframe_insert('location', frame=frame)
 
-# boot petals close slightly after the legs start moving, so it reads as a sequence
 for f in (1, 24) + tuple(range(26, 49, 2)) + (72,):
     pose(smooth((f - 24) / 24))
     key_all(f)
 
 # turret slew during the transform for some life
 tur.rotation_euler = (0, 0, 0); tur.keyframe_insert('rotation_euler', frame=24)
-tur.rotation_euler = (0, 0, R(-12)); tur.keyframe_insert('rotation_euler', frame=48)
-tur.rotation_euler = (0, 0, R(-8)); tur.keyframe_insert('rotation_euler', frame=72)
+tur.rotation_euler = (0, 0, R(10)); tur.keyframe_insert('rotation_euler', frame=48)
+tur.rotation_euler = (0, 0, R(8)); tur.keyframe_insert('rotation_euler', frame=72)
 
 # ---------------------------------------------------------------- battle damage
 # Done in the walker pose: impacts are ray-cast onto the evaluated armour and parented
@@ -940,7 +1089,7 @@ def scattered(n, pick):
         az, el = R(rng.uniform(-110, 40)), R(rng.uniform(-8, 40))
         origin = Vector((math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el))) * 9
         origin.z += 2.5
-        target = Vector((rng.uniform(-1.3, 1.3), rng.uniform(-2.6, 2.6), rng.uniform(0.5, 4.0)))
+        target = Vector((rng.uniform(-1.4, 1.4), rng.uniform(-2.4, 2.4), rng.uniform(0.6, 4.2)))
         h = _armour_hit(origin, target)
         if h:
             pick(h[2], h[0], h[1]); done += 1
@@ -974,33 +1123,32 @@ def bend(name, pivot_local, axis, angle, nudge=(0, 0, 0)):
 
 if DAMAGE:
     scene.frame_set(72)
-    # torn-off plate hanging from one corner bolt, with the gap behind it showing wiring
-    bend('HULL R | chamfer plate 0', (0.27, -0.55, 0.03), 'X', R(-22))
-    bend('HULL R | chamfer plate 0', (0.27, -0.55, 0.03), 'Z', R(-8))
-    gap = box('DAMAGE | exposed frame', (0.5, 1.0, 0.03), (1.085, -1.2, 0.55), M['black'], chassis,
-              rot=(0, R(44), 0), bevel=0.01)
+    # torn-off lower applique hanging from one corner, exposing the frame and cut wiring
+    bend('HULL R | lower applique 0', (0.45, 0.33, 0.0), 'Z', R(-20))
+    bend('HULL R | lower applique 0', (0.45, 0.33, 0.0), 'X', R(14))
+    facet_plate('DAMAGE | exposed frame', chassis, 0.9, 0.68, M['black'], (1.12, -1.05, -0.79),
+                (0, 1, 0), (0.862, 0, -0.507), ridge=0.0, thick=0.02, rivets=False, bevel=0.0)
     for k in range(3):
-        y0 = -1.35 + 0.2 * k
+        y0 = -1.35 + 0.22 * k
         tube('DAMAGE | severed cable %d' % k,
-             [(1.05, y0, 0.55), (1.2, y0 + 0.05, 0.42), (1.34 + 0.03 * k, y0 + 0.02, 0.2 - 0.12 * k),
-              (1.38 + 0.03 * k, y0 + 0.06, 0.02 - 0.12 * k)], 0.018,
+             [(1.12, y0, -0.72), (1.25, y0 + 0.05, -0.85), (1.33 + 0.03 * k, y0 + 0.02, -1.05 - 0.1 * k),
+              (1.36 + 0.03 * k, y0 + 0.07, -1.25 - 0.12 * k)], 0.018,
              (M['orange'], M['black'], M['weld'])[k], chassis)
-    # a shot-off boot shell on the front-right foot and a cheek scale knocked crooked
-    remove_tree('FOOT R_F | boot shell 4')
-    bend('FOOT R_F | cheek scale 2', (0, 0.4, 0.2), 'X', R(16))
-    # bent antenna, damaged rear left mast
+    # a femur sheath on the front-right leg knocked loose
+    bend('LEG R_F | femur sheath 1', (0.2, 0.3, 0.0), 'Z', R(7))
+    # bent antennae
     bend('COMMS | antenna mast B', (0, 0, -0.55), 'X', R(38))
     bend('COMMS | antenna mast A', (0, 0, -0.8), 'Y', R(-9))
-    # cracked optic: one front slit glass goes dull and gets a hit
-    g = bpy.data.objects.get('OPTIC | front slit R glass')
+    # shattered front window
+    g = bpy.data.objects.get('OPTIC | front window glass')
     if g:
         g.data.materials[0] = mat_plain('07b | shattered optics', (0.06, 0.07, 0.07), 0.1, 0.6)
 
     # targeted heavy hits where they read best from the hero camera, then random ones
-    for origin, target in (((6, -3, 3.1), (1.2, -0.6, 3.0)),     # right flank near the stencil
-                           ((6, -6, 4.5), (1.5, -1.4, 3.75)),    # shoulder rocket pod
-                           ((2, -7, 3.2), (0.5, -2.3, 3.1)),     # glacis
-                           ((7, -4, 2.0), (2.6, -2.4, 2.4))):    # front right leg
+    for origin, target in (((7, -3, 2.9), (1.35, -0.9, 2.9)),     # right flank near the stencil
+                           ((7, -4, 4.0), (1.9, 0.35, 3.3)),      # right shoulder pod
+                           ((2, -8, 2.8), (-0.3, -2.1, 2.6)),     # front face
+                           ((7, -6, 2.1), (2.1, -2.2, 2.0))):     # front right pauldron
         h = _armour_hit(Vector(origin), Vector(target))
         if h:
             shell_impact(h[2], h[0], h[1], rng.uniform(0.09, 0.13))
@@ -1010,35 +1158,142 @@ if DAMAGE:
     print('Battle damage applied.')
 
 # ---------------------------------------------------------------- set dressing
+# Ruined industrial yard like the reference: cracked dark ground, debris, steel frames and
+# broken concrete behind the machine, layered haze so the background falls off.
+env = random.Random(77)
+
+def mat_ground(name):
+    m = mat_worn(name, (0.034, 0.032, 0.03), rust=(0.02, 0.018, 0.017), metallic=0.0, rough=0.92,
+                 rust_amount=0.6, grime=0.9, bump=0.7, edge=0.0, chips=0.0, dust=0.0)
+    nt = m.node_tree; N, L = nt.nodes, nt.links
+    bs = next(n for n in N if n.type == 'BSDF_PRINCIPLED')
+    src = bs.inputs['Base Color'].links[0].from_socket
+    tc = N.new('ShaderNodeTexCoord'); tc.location = (-600, 900)
+    vo = N.new('ShaderNodeTexVoronoi'); vo.feature = 'DISTANCE_TO_EDGE'; vo.location = (-400, 900)
+    vo.inputs['Scale'].default_value = 0.9
+    nz = N.new('ShaderNodeTexNoise'); nz.location = (-600, 700); nz.inputs['Scale'].default_value = 3
+    L.new(tc.outputs['Object'], nz.inputs['Vector'])
+    add = N.new('ShaderNodeVectorMath'); add.operation = 'ADD'; add.location = (-500, 800)
+    L.new(tc.outputs['Object'], add.inputs[0]); L.new(nz.outputs['Color'], add.inputs[1])
+    L.new(add.outputs[0], vo.inputs['Vector'])
+    cr = N.new('ShaderNodeMapRange'); cr.location = (-200, 900); cr.clamp = True
+    cr.inputs['From Min'].default_value = 0.0; cr.inputs['From Max'].default_value = 0.03
+    cr.inputs['To Min'].default_value = 0.15
+    L.new(vo.outputs['Distance'], cr.inputs['Value'])
+    mul = N.new('ShaderNodeMix'); mul.data_type = 'RGBA'; mul.blend_type = 'MULTIPLY'; mul.location = (500, 600)
+    mul.inputs['Factor'].default_value = 1.0
+    L.new(src, _sock(mul, 'A', 'RGBA')); L.new(cr.outputs['Result'], _sock(mul, 'B', 'RGBA'))
+    L.new(_sock(mul, 'Result', 'RGBA', True), bs.inputs['Base Color'])
+    return m
+
+def mat_fog(name, alpha, color=(0.22, 0.225, 0.235)):
+    m, nt, bs = _new_mat(name)
+    N, L = nt.nodes, nt.links
+    N.remove(bs)
+    out = next(n for n in N if n.type == 'OUTPUT_MATERIAL')
+    em = N.new('ShaderNodeEmission'); em.inputs['Color'].default_value = (*color, 1)
+    em.inputs['Strength'].default_value = 1.0
+    tr = N.new('ShaderNodeBsdfTransparent')
+    tc = N.new('ShaderNodeTexCoord')
+    sep = N.new('ShaderNodeSeparateXYZ'); L.new(tc.outputs['Generated'], sep.inputs[0])
+    nz = N.new('ShaderNodeTexNoise'); nz.inputs['Scale'].default_value = 3; nz.inputs['Detail'].default_value = 4
+    L.new(tc.outputs['Generated'], nz.inputs['Vector'])
+    h = N.new('ShaderNodeMapRange'); h.clamp = True
+    h.inputs['From Min'].default_value = 0.0; h.inputs['From Max'].default_value = 0.8
+    h.inputs['To Min'].default_value = alpha; h.inputs['To Max'].default_value = alpha * 0.35
+    L.new(sep.outputs['Z'], h.inputs['Value'])
+    mu = N.new('ShaderNodeMath'); mu.operation = 'MULTIPLY'
+    L.new(h.outputs['Result'], mu.inputs[0])
+    nr = N.new('ShaderNodeMapRange'); nr.inputs['To Min'].default_value = 0.6; nr.inputs['To Max'].default_value = 1.3
+    L.new(nz.outputs['Fac'], nr.inputs['Value']); L.new(nr.outputs['Result'], mu.inputs[1])
+    ms = N.new('ShaderNodeMixShader')
+    L.new(mu.outputs[0], ms.inputs[0]); L.new(tr.outputs[0], ms.inputs[1]); L.new(em.outputs[0], ms.inputs[2])
+    L.new(ms.outputs[0], out.inputs['Surface'])
+    try:
+        m.surface_render_method = 'BLENDED'
+    except AttributeError:
+        m.blend_method = 'BLEND'
+    return m
+
+M['ground'] = mat_ground('ground | cracked asphalt')
+M['ruin_steel'] = mat_worn('ruin | rusted girders', (0.06, 0.055, 0.05), rust_amount=0.9, edge=0.0, dust=0.3)
+
 bm = bmesh.new()
 bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=200)
 make_obj('DISPLAY | ground', bm, M['ground'])
+
 bm = bmesh.new()
-for i in range(140):  # rubble
-    a = random.uniform(0, 2 * math.pi); r = random.uniform(2.5, 14)
-    s = random.uniform(0.05, 0.28)
-    bm_box(bm, (s * random.uniform(0.8, 2), s * random.uniform(0.8, 2), s * random.uniform(0.5, 1)),
-           (r * math.cos(a), r * math.sin(a), s * 0.25),
-           (random.uniform(-.4, .4), random.uniform(-.4, .4), random.uniform(0, 3)))
+for i in range(260):  # rubble and concrete chunks
+    a = env.uniform(0, 2 * math.pi); r = env.uniform(2.6, 22)
+    s = env.uniform(0.03, 0.2) * (1 + r / 15)
+    bm_box(bm, (s * env.uniform(0.8, 2.2), s * env.uniform(0.8, 2), s * env.uniform(0.4, 1)),
+           (r * math.cos(a), r * math.sin(a), s * 0.2),
+           (env.uniform(-.5, .5), env.uniform(-.5, .5), env.uniform(0, 3)))
 make_obj('DISPLAY | rubble', bm, M['ruin'], bevel=0.015, segs=1)
 bm = bmesh.new()
-for i in range(9):  # broken ruins in the background
-    x = random.uniform(-30, 10); y = random.uniform(22, 34); h = random.uniform(4, 14)
-    bm_box(bm, (random.uniform(1, 3), random.uniform(1, 3), h), (x, y, h / 2),
-           (0, random.uniform(-0.05, 0.05), random.uniform(0, 0.6)))
-    for k in range(int(h // 3)):
-        bm_box(bm, (random.uniform(3, 6), 0.4, 0.35), (x + random.uniform(-1, 2), y, k * 3 + 2.5),
-               (0, random.uniform(-0.2, 0.2), 0))
-make_obj('DISPLAY | ruins', bm, M['ruin'])
+for i in range(40):  # bent rebar and scrap rods
+    a = env.uniform(0, 2 * math.pi); r = env.uniform(3, 16)
+    bm_cyl(bm, 0.015, env.uniform(0.4, 1.4), (r * math.cos(a), r * math.sin(a), 0.1),
+           (env.uniform(1.2, 1.9), 0, env.uniform(0, 6.3)), seg=6)
+make_obj('DISPLAY | rebar', bm, M['ruin_steel'])
+
+# behind the machine as seen from the hero camera
+BACK = Vector((-0.85, 0.53, 0)); SIDE = Vector((0.53, 0.85, 0))
+def ibeam(bm, a, b, s=0.35):
+    """I-beam between two points."""
+    d = Vector(b) - Vector(a); L_ = d.length
+    rot = d.to_track_quat('Z', 'Y').to_euler()
+    c = (Vector(a) + Vector(b)) / 2
+    m3 = Euler(rot).to_matrix().to_4x4()
+    for off, size in (((0, s / 2, 0), (s, 0.05, L_)), ((0, -s / 2, 0), (s, 0.05, L_)), ((0, 0, 0), (0.05, s, L_))):
+        v = bmesh.ops.create_cube(bm, size=1.0)['verts']
+        bmesh.ops.transform(bm, matrix=Matrix.Translation(c) @ m3 @ Matrix.Translation(off) @
+                            Matrix.Diagonal((*size, 1)), verts=v)
+
+bm_s, bm_c = bmesh.new(), bmesh.new()
+for k in range(11):  # gutted steel frame bays
+    dist = env.uniform(16, 36); lat = env.uniform(-24, 22)
+    base = BACK * dist + SIDE * lat
+    h = env.uniform(10, 22); wdt = env.uniform(5, 9)
+    cols = [base + SIDE * (-wdt / 2), base + SIDE * (wdt / 2)]
+    tops = []
+    for c in cols:
+        hh = h * env.uniform(0.55, 1.0)
+        lean = Vector((env.uniform(-0.6, 0.6), env.uniform(-0.6, 0.6), 0))
+        ibeam(bm_s, c, c + Vector((0, 0, hh)) + lean, 0.45); tops.append(c + Vector((0, 0, hh)) + lean)
+    for lv in range(2, int(h), 4):
+        if env.random() < 0.7:
+            p = cols[0] + Vector((0, 0, lv)); q = cols[1] + Vector((0, 0, lv + env.uniform(-0.8, 0.8)))
+            if env.random() < 0.35:
+                q = p.lerp(q, env.uniform(0.4, 0.8)) + Vector((0, 0, -env.uniform(0.5, 2)))  # snapped girder
+            ibeam(bm_s, p, q, 0.35)
+    if env.random() < 0.6:
+        ibeam(bm_s, cols[0] + Vector((0, 0, 1)), tops[1], 0.25)                       # diagonal brace
+    if env.random() < 0.6:  # broken concrete wall panel
+        bm_box(bm_c, (wdt * env.uniform(0.4, 0.9), 0.4, h * env.uniform(0.2, 0.5)),
+               base + Vector((0, 0, h * 0.15)), (env.uniform(-0.1, 0.1), 0, math.atan2(SIDE.y, SIDE.x)))
+make_obj('DISPLAY | ruined steel frames', bm_s, M['ruin_steel'])
+make_obj('DISPLAY | ruined concrete', bm_c, M['ruin'])
+
+# haze cards facing the camera, denser near the ground
+for k, (dist, alpha) in enumerate(((11, 0.18), (17, 0.3), (26, 0.42), (40, 0.65))):
+    bm = bmesh.new()
+    v = bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=1.0)['verts']
+    bmesh.ops.transform(bm, matrix=Matrix.Diagonal((60, 1, 1, 1)) @ Matrix.Rotation(R(90), 4, 'X') @
+                        Matrix.Diagonal((1, 14, 1, 1)), verts=v)
+    bmesh.ops.translate(bm, vec=(0, 0, 14), verts=v)
+    o = make_obj('DISPLAY | haze %d' % k, bm, mat_fog('haze %d' % k, alpha))
+    o.location = BACK * dist; o.rotation_euler = (0, 0, math.atan2(0.85, 0.53))
+    o.visible_shadow = False
 
 # camera (three-quarter from the front-right, like the reference)
 def aim(obj, point):
     obj.rotation_euler = (Vector(point) - obj.location).to_track_quat('-Z', 'Y').to_euler()
 
-cam_data = bpy.data.cameras.new('CAMERA | hero'); cam_data.lens = 36
+cam_data = bpy.data.cameras.new('CAMERA | hero'); cam_data.lens = 34
 cam = bpy.data.objects.new('CAMERA | hero three-quarter', cam_data); COLL.objects.link(cam)
-cam.location = (9.4, -7.4, 2.4); aim(cam, (0.1, 0.3, 2.0)); scene.camera = cam
-cam_data.dof.use_dof = True; cam_data.dof.focus_distance = 11.5; cam_data.dof.aperture_fstop = 5.6
+cam.location = (9.2, -5.9, 1.5); aim(cam, (-0.3, 0.05, 2.2)); scene.camera = cam
+cam_data.dof.use_dof = True; cam_data.dof.focus_distance = 10.5; cam_data.dof.aperture_fstop = 5.6
 
 def light(name, kind, loc, energy, size=1.0, color=(1, 1, 1), target=(0, 0, 2)):
     ld = bpy.data.lights.new(name, kind); ld.energy = energy; ld.color = color
@@ -1047,17 +1302,22 @@ def light(name, kind, loc, energy, size=1.0, color=(1, 1, 1), target=(0, 0, 2)):
     o = bpy.data.objects.new(name, ld); COLL.objects.link(o); o.location = loc; aim(o, target)
     return o
 
-light('LIGHT | overcast sun', 'SUN', (-6, -4, 10), 2.2, size=12, color=(0.95, 0.97, 1.0))
-light('LIGHT | key', 'AREA', (6, -8, 8), 2200, size=8, color=(1.0, 0.95, 0.88))
-light('LIGHT | rim', 'AREA', (-7, 7, 6), 1800, size=6, color=(0.8, 0.88, 1.0))
-light('LIGHT | low fill', 'AREA', (8, 2, 1.5), 400, size=4)
+light('LIGHT | overcast sun', 'SUN', (-3, -8, 10), 1.8, size=15, color=(0.95, 0.97, 1.0))
+light('LIGHT | key', 'AREA', (2, -9, 7), 1300, size=8, color=(1.0, 0.95, 0.88))
+light('LIGHT | rim', 'AREA', (-6, 8, 6), 2600, size=6, color=(0.8, 0.88, 1.0))
+light('LIGHT | low fill', 'AREA', (8, 2, 1.5), 250, size=4)
+for s_ in (-1, 1):  # warm spill from the engine nozzles
+    for z_ in (0.8, -0.05):
+        pl = light('LIGHT | engine glow', 'POINT', (s_ * 1.86, 3.05, z_), 60, color=(1.0, 0.45, 0.12))
+        pl.data.shadow_soft_size = 0.3
+        pl.parent = chassis
 
 world = scene.world or bpy.data.worlds.new('World'); scene.world = world
 if world.node_tree is None:
     world.use_nodes = True
 bg = next((n for n in world.node_tree.nodes if n.type == 'BACKGROUND'), None)
 if bg:
-    bg.inputs['Color'].default_value = (0.3, 0.3, 0.31, 1); bg.inputs['Strength'].default_value = 0.55
+    bg.inputs['Color'].default_value = (0.2, 0.2, 0.21, 1); bg.inputs['Strength'].default_value = 0.5
 world.color = (0.32, 0.32, 0.33)
 
 # ---------------------------------------------------------------- render settings
