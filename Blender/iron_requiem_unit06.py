@@ -1,19 +1,20 @@
-# IRON REQUIEM / UNIT-06 // FIRE TEAM  -  procedural Blender model, v3
+# IRON REQUIEM / UNIT-06 // FIRE TEAM  -  procedural Blender model, v4
 #
 # Blender 5.x (tested headless on 5.3.1; should also run on 4.2+).
 # Run it from Blender > Scripting > Open > Run Script. It wipes the current scene.
 #
 # What it builds (proportions measured from the reference picture, see EVALUACION.md)
-#   - crew body: a WEDGE 2.4 m tall, ~4.6 m long, 2.7 m wide. Long ~50 deg glacis down
-#     to a low prow, faceted in section and in plan, recessed panel lines, rivets on
-#     every panel, rails down the glacis, big stencil on the flank
+#   - crew body: a WEDGE 2.4 m tall, ~4.6 m long, 2.7 m wide, with a V nose in plan
+#     (two glacis facets meeting on a crease). Its skin is cut into irregular angular
+#     slabs with dark gaps, some layered over their neighbours, a few bolts at corners
+#     (the "Nolan Batmobile" look of the reference, not rows of WWII rivets)
 #   - turret with cannon + muzzle brake, red-tipped 2x2 pod on top, asymmetric 2x3
 #     shoulder pods (left forward, right aft), two big stacked engines per side, spoked drum
-#   - four TARANTULA legs: high knee, splayed shin, armour as overlapping rounded-square
-#     sheaths with riveted plates, solved with 2-bone IK
+#   - four legs: long arched femur, low knee, short near-vertical shin flaring into a
+#     boot. Armour is creased slabs stacked like slate (Slabs.row), solved with 2-bone IK
 #   - feet: a wheel made of 20 separate segments. In walker mode the same segments
-#     shift (same perimeter, no gaps) into a pointed drop: the claw. The tibia hood
-#     telescopes up the shin in wheel mode.
+#     shift (same perimeter, no gaps) into a pointed drop: the claw. The boot (hood)
+#     slides up the shin in wheel mode.
 #   - worn paint / rust / edge wear materials, battle damage, ruined industrial yard, haze
 #
 # Animation (frames 1-72)
@@ -342,7 +343,7 @@ def rivet_points(sx, sy, inset=0.07, spacing=0.17):
     return pts
 
 def box(name, size, loc, mat, parent=None, rot=(0, 0, 0), bevel=0.04, rivets=False,
-        rivet_face='+z', spacing=0.17, rivet_r=0.022):
+        rivet_face='+z', spacing=0.34, rivet_r=0.022):
     """Beveled box. rivets=True adds a separate rivet mesh on the chosen face."""
     bm = bmesh.new(); bm_box(bm, size)
     o = make_obj(name, bm, mat, parent, loc, rot, bevel)
@@ -471,7 +472,7 @@ def dome_scale(name, parent, side, hy, hz, base, loc, rot, mat, dome=0.06, thick
     return o
 
 def facet_plate(name, parent, length, width, mat, center, xdir, zdir, thick=0.06, ridge=0.08,
-                taper=0.0, rivets=True, bevel=0.015, spacing=0.15, clip=0.18, skew=0.0):
+                taper=0.0, rivets=True, bevel=0.015, spacing=0.32, clip=0.18, skew=0.0):
     """Angular armour plate bent along a centre ridge (two facets) with clipped corners,
     like the reference. Local X = length (xdir), local Z = outward (zdir).
     taper>0 narrows toward +X, taper<0 widens. skew shifts the +X end sideways."""
@@ -507,64 +508,282 @@ def facet_plate(name, parent, length, width, mat, center, xdir, zdir, thick=0.06
         _rivets(name + ' rivets', o, pts)
     return o
 
+# ---------------------------------------------------------------- angular slab armour
+# The reference's armour (and the Nolan-Batmobile look it has) is big flat slabs with
+# hard creases and chopped corners, layered over each other with dark gaps, and only a
+# few bolts near the edges. These helpers build that: convex 2D outlines -> folded,
+# thick plates, many plates merged into one mesh per part.
+def _clip_half(poly, a, b, c):
+    """Keep the part of a convex polygon where a*x + b*y + c >= 0."""
+    out = []
+    for p, q in zip(poly, poly[1:] + poly[:1]):
+        dp, dq = a * p[0] + b * p[1] + c, a * q[0] + b * q[1] + c
+        if dp >= 0:
+            out.append(p)
+        if (dp >= 0) != (dq >= 0):
+            t = dp / (dp - dq)
+            out.append((p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t))
+    return out
+
+def _area2(poly):
+    return sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(poly, poly[1:] + poly[:1])) / 2
+
+def _offset_poly(poly, g):
+    """Shrink a convex CCW polygon by g (the gap between neighbouring plates)."""
+    n = len(poly); lines = []
+    for i in range(n):
+        p, q = Vector(poly[i]), Vector(poly[(i + 1) % n])
+        d = (q - p)
+        if d.length < 1e-6:
+            continue
+        d.normalize(); nrm = Vector((-d.y, d.x))
+        lines.append((p + nrm * g, d))
+    out = []
+    for (p1, d1), (p2, d2) in zip(lines, lines[1:] + lines[:1]):
+        den = d1.x * d2.y - d1.y * d2.x
+        if abs(den) < 1e-6:
+            continue
+        t = ((p2.x - p1.x) * d2.y - (p2.y - p1.y) * d2.x) / den
+        out.append(tuple(p1 + d1 * t))
+    return out if len(out) >= 3 and _area2(out) > 0.004 else None
+
+def _plate(bm, bmr, poly, mtx, thick, fold, rng, mat_index=0, bolts=None, fold_w=None):
+    """Thick plate from a convex CCW outline in local XY, creased along y=0 (ridge
+    height fold), outer face toward local +Z. Writes into bm; bolts into bmr."""
+    if _area2(poly) < 0:
+        poly = poly[::-1]
+    W = fold_w or max(abs(p[1]) for p in poly) or 1.0
+    zf = lambda y: fold * (1 - min(1.0, abs(y) / W))
+    pts = []                                     # outline with the two ridge crossings
+    for p, q in zip(poly, poly[1:] + poly[:1]):
+        pts.append((p, False))
+        if (p[1] > 0) != (q[1] > 0) and abs(q[1] - p[1]) > 1e-9:
+            t = p[1] / (p[1] - q[1])
+            pts.append(((p[0] + (q[0] - p[0]) * t, 0.0), True))
+    vt = [bm.verts.new(mtx @ Vector((x, y, zf(y)))) for (x, y), _ in pts]
+    vb = [bm.verts.new(mtx @ Vector((x, y, zf(y) - thick))) for (x, y), _ in pts]
+    cross = [i for i, (_, r) in enumerate(pts) if r]
+    n = len(pts); faces = []
+    if fold and len(cross) == 2:
+        i, j = cross
+        a = list(range(i, j + 1)); b = list(range(j, n)) + list(range(0, i + 1))
+        for idx in (a, b):
+            faces.append(bm.faces.new([vt[k] for k in idx]))
+            faces.append(bm.faces.new([vb[k] for k in reversed(idx)]))
+    else:
+        faces.append(bm.faces.new(vt)); faces.append(bm.faces.new(vb[::-1]))
+    for k in range(n):
+        faces.append(bm.faces.new((vt[(k + 1) % n], vt[k], vb[k], vb[(k + 1) % n])))
+    for f in faces:
+        f.material_index = mat_index; f.smooth = False
+    if bolts is None:
+        bolts = rng.choice((0, 2, 2, 3, 4))
+    if bolts and bmr is not None:
+        cx = sum(p[0] for p in poly) / len(poly); cy = sum(p[1] for p in poly) / len(poly)
+        corners = sorted(poly, key=lambda p: -((p[0] - cx) ** 2 + (p[1] - cy) ** 2))[:max(bolts, 3)]
+        rng.shuffle(corners)
+        for x, y in corners[:bolts]:
+            d = Vector((cx - x, cy - y)); d = d.normalized() * min(0.075, d.length * 0.4)
+            px, py = x + d.x, y + d.y
+            r = bmesh.ops.create_cone(bmr, cap_ends=True, segments=6, radius1=0.028, radius2=0.022,
+                                      depth=0.022)
+            bmesh.ops.transform(bmr, matrix=mtx @ Matrix.Translation((px, py, zf(py) + 0.008)),
+                                verts=r['verts'])
+
+def shard_outline(rng, length, width, taper=0.0, chop=0.75, notch=0.25):
+    """Irregular angular outline: a (tapered) rectangle with random chopped corners."""
+    a = length / 2; w0 = width / 2; w1 = width / 2 * (1 - taper)
+    quad = [(-a, -w0), (a, -w1), (a, w1), (-a, w0)]
+    poly = quad
+    for (x, y) in quad:
+        if rng.random() < chop:
+            c = rng.uniform(0.12, 0.38) * min(length, width)
+            k = rng.uniform(0.6, 1.6)
+            sx, sy = (1 if x > 0 else -1), (1 if y > 0 else -1)
+            # line through (x - sx*c*k, y) and (x, y - sy*c): keep the inner side
+            p1 = (x - sx * c * k, y); p2 = (x, y - sy * c)
+            A, B = p2[1] - p1[1], p1[0] - p2[0]
+            C = -(A * p1[0] + B * p1[1])
+            if A * 0 + B * 0 + C < 0:
+                A, B, C = -A, -B, -C
+            poly = _clip_half(poly, A, B, C)
+    if rng.random() < notch:                     # a diagonal bite out of one edge
+        sgn = rng.choice((-1, 1)); x0 = rng.uniform(-0.3, 0.3) * length
+        A = rng.uniform(-0.35, 0.35) * width / max(length, 0.1)
+        C = w0 * rng.uniform(0.72, 0.88) - A * x0
+        if C > 0:
+            poly = _clip_half(poly, A, -sgn, C)
+    return poly
+
+def frame(center, xdir, zdir):
+    X = Vector(xdir).normalized(); Z = Vector(zdir); Z = (Z - X * Z.dot(X)).normalized(); Y = Z.cross(X)
+    mtx = Matrix((X, Y, Z)).transposed().to_4x4(); mtx.translation = Vector(center)
+    return mtx
+
+class Slabs:
+    """Collects many slab plates into one mesh object (+ one bolt mesh)."""
+    def __init__(self, seed):
+        self.bm, self.bmr, self.rng = bmesh.new(), bmesh.new(), random.Random(seed)
+    def add(self, center, xdir, zdir, length, width, fold=0.05, thick=0.05, taper=0.0,
+            mat=None, bolts=None, chop=0.75, notch=0.25, roll=0.0):
+        r = self.rng
+        poly = shard_outline(r, length, width, taper, chop, notch)
+        m = frame(center, xdir, zdir)
+        if roll:
+            m = m @ Matrix.Rotation(r.uniform(-roll, roll), 4, 'X') @ Matrix.Rotation(r.uniform(-roll, roll), 4, 'Y')
+        _plate(self.bm, self.bmr, poly, m, thick, fold, r,
+               mat if mat is not None else (0 if r.random() < 0.6 else 1), bolts, fold_w=width / 2)
+    def row(self, start, xdir, zdir, length, width, n, fold=0.08, thick=0.055, taper=0.0,
+            lift=0.04, over='start', bolts=(3, 4, 5), roll=0.06):
+        """n slabs in a shingled row along xdir: each overlaps the next, the upper one
+        (at 'start' or 'end') lying on top, a little skewed, like the reference's legs."""
+        r = self.rng
+        X = Vector(xdir).normalized(); Z = Vector(zdir); Z = (Z - X * Z.dot(X)).normalized()
+        Y = Z.cross(X)
+        for i in range(n):
+            u = (i + 0.5) / n
+            k = (n - 1 - i) if over == 'start' else i
+            c = Vector(start) + X * (length * u) + Z * (k * lift) + Y * r.uniform(-0.03, 0.03)
+            w = width * (1 - taper * u) * r.uniform(0.93, 1.06)
+            self.add(c, X, Z, length / n * 1.35, w, fold * r.uniform(0.8, 1.2), thick,
+                     taper * 0.4, bolts=r.choice(bolts), roll=roll)
+
+    def build(self, name, parent, mats=None, bevel=0.008):
+        o = make_obj(name, self.bm, mats or [M['armor'], M['armor2']], parent, bevel=bevel, segs=2)
+        for f in self.bmr.faces:
+            f.smooth = True
+        if self.bmr.verts:
+            make_obj(name + ' bolts', self.bmr, M['rivet'], o)
+        else:
+            self.bmr.free()
+        return o
+
+def shard(name, parent, length, width, mat, center, xdir, zdir, thick=0.05, fold=0.05,
+          taper=0.0, seed=0, bolts=None, chop=0.75):
+    """One standalone slab (own object, so it can be hung loose or bent by damage).
+    Built at the origin, placed with matrix_basis like facet_plate."""
+    s = Slabs(seed or hash(name) % 9973)
+    s.add((0, 0, 0), (1, 0, 0), (0, 0, 1), length, width, fold, thick, taper,
+          mat=0, bolts=bolts, chop=chop)
+    o = s.build(name, parent, [mat])
+    o.matrix_basis = frame(center, xdir, zdir)
+    return o
+
 # ---------------------------------------------------------------- chassis / hull (crew body)
 # Measured from the reference: height 2.4, length ~4.3 (nose to tail), width 2.7,
 # belly 1.3 above the ground in walker mode. Faceted in section AND in plan.
 chassis = empty('CHASSIS | master', size=1.0)
 HULL_H, HULL_W = 2.4, 2.7
 
-PROFILE = [(-0.8, 1.2), (0.8, 1.2), (1.35, 0.72), (1.35, -0.35),
-           (0.85, -1.2), (-0.85, -1.2), (-1.35, -0.35), (-1.35, 0.72)]
+PROFILE = [(-0.8, 1.2), (0.0, 1.2), (0.8, 1.2), (1.35, 0.72), (1.35, -0.35),
+           (0.85, -1.2), (0.0, -1.2), (-0.85, -1.2), (-1.35, -0.35), (-1.35, 0.72)]
 # WEDGE: a long glacis (~43 deg) runs from the roof edge down to a low, narrow prow,
 # and the belly rises to meet it, so the flank reads as a hexagon with a nose.
-STATIONS = [  # y, width scale, top z, bottom z
-    (-2.45, 0.58, -0.38, -0.98),         # prow, low, near the belly
-    (-1.15, 1.0, 1.2, -1.2),             # roof front edge / glacis top
-    (0.0, 1.0, 1.2, -1.2),               # panel seams
-    (1.0, 1.0, 1.2, -1.2),
-    (1.75, 1.0, 1.2, -1.2),
-    (2.15, 0.78, 1.04, -0.96),           # tail facets
+# In plan the nose is a V (the centre line runs ahead of the corners), so the glacis is
+# two facets meeting on a crease, like the reference's (and the Tumbler's) nose.
+STATIONS = [  # y, width scale, top z, bottom z, vee (how far the centre line leads)
+    (-2.45, 0.58, -0.38, -0.98, 0.34),   # prow, low, near the belly
+    (-1.15, 1.0, 1.2, -1.2, 0.14),       # roof front edge / glacis top
+    (0.0, 1.0, 1.2, -1.2, 0.0),          # panel seams
+    (1.0, 1.0, 1.2, -1.2, 0.0),
+    (1.75, 1.0, 1.2, -1.2, 0.0),
+    (2.15, 0.78, 1.04, -0.96, -0.1),     # tail facets
 ]
 bm = bmesh.new()
 rings = []
-for y, sx, top, bot in STATIONS:
-    rings.append([bm.verts.new((x * sx, y, bot + (z + 1.2) / 2.4 * (top - bot))) for x, z in PROFILE])
+for y, sx, top, bot, vee in STATIONS:
+    rings.append([bm.verts.new((x * sx, y - vee * (1 - abs(x) / 1.35), bot + (z + 1.2) / 2.4 * (top - bot)))
+                  for x, z in PROFILE])
 n = len(PROFILE)
 for a, b in zip(rings, rings[1:]):
     for i in range(n):
         bm.faces.new((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]))
-bm.faces.new(list(reversed(rings[0]))); bm.faces.new(rings[-1])
+for ring, push in ((rings[0], -0.1), (rings[-1], 0.05)):     # pointed caps (fans)
+    c = sum((v.co for v in ring), Vector()) / n + Vector((0, push, 0))
+    cv = bm.verts.new(c)
+    for i in range(n):
+        bm.faces.new((ring[i], ring[(i + 1) % n], cv))
 bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-# machined edges only where faces meet at an angle (not along the flat panel seams)
+# split the quads that the V nose bent out of plane, so every facet is flat
+warped = []
+for f in bm.faces:
+    if len(f.verts) == 4:
+        nrm = f.normal; c = f.calc_center_median()
+        if max(abs((v.co - c).dot(nrm)) for v in f.verts) > 0.004:
+            warped.append(f)
+bmesh.ops.triangulate(bm, faces=warped, quad_method='SHORT_EDGE')
+bmesh.ops.dissolve_limit(bm, angle_limit=R(0.5), verts=bm.verts, edges=bm.edges)
+def _concave(f):
+    nrm = f.normal; vs = [v.co for v in f.verts]; k = len(vs)
+    return any((vs[(i + 1) % k] - vs[i]).cross(vs[(i + 2) % k] - vs[(i + 1) % k]).dot(nrm) < -1e-6
+               for i in range(k))
+bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3 and _concave(f)])
 bm.edges.ensure_lookup_table()
 sharp = [e for e in bm.edges if len(e.link_faces) == 2 and e.calc_face_angle() > R(12)]
-bmesh.ops.bevel(bm, geom=sharp, offset=0.06, offset_type='OFFSET', segments=2, profile=0.5,
+bmesh.ops.bevel(bm, geom=sharp, offset=0.03, offset_type='OFFSET', segments=1, profile=0.5,
                 affect='EDGES', clamp_overlap=True)
-# panel lines: every big face gets a recessed border; rivets just inside it
-hull_rng = random.Random(3)
-big = [f for f in bm.faces if f.calc_area() > 0.12]
-rivet_pts = []
-for f in big:
-    vs = [v.co.copy() for v in f.verts]
-    c = sum(vs, Vector()) / len(vs)
-    ins = [v + (c - v).normalized() * 0.11 for v in vs]
-    for p, q in zip(ins, ins[1:] + ins[:1]):
-        k = max(1, round((q - p).length / 0.16))
-        rivet_pts += [p.lerp(q, i / k) for i in range(k)]
-    if hull_rng.random() < 0.3:
-        f.material_index = 1
-bmesh.ops.inset_individual(bm, faces=big, thickness=0.035, depth=-0.022, use_even_offset=True)
-hull = make_obj('HULL | crew body armour shell', bm, [M['armor'], M['armor2']], chassis)
-hull.modifiers.new('normals', 'WEIGHTED_NORMAL').keep_sharp = True
-_rivets('HULL | panel rivets', hull, rivet_pts, r=0.026)
 
-# lower chamfer applique plates (the layered plates above the hips)
+# ARMOUR SKIN: every facet is cut by a few random, mostly diagonal lines into irregular
+# slabs; each slab sits proud of the hull with a dark gap, some overlap their neighbours
+# one layer up, a few are creased. Bolts only near some corners.
+skin = Slabs(11)
+srng = random.Random(5)
+for f in list(bm.faces):
+    if f.calc_area() < 0.1:
+        continue
+    nrm = f.normal.copy(); c = f.calc_center_median()
+    edges = [(v.co, w.co) for v, w in zip(f.verts, list(f.verts[1:]) + [f.verts[0]])]
+    p, q = max(edges, key=lambda e: (e[1] - e[0]).length)
+    X = (q - p); X = (X - nrm * X.dot(nrm)).normalized(); Y = nrm.cross(X)
+    poly = [((v.co - c).dot(X), (v.co - c).dot(Y)) for v in f.verts]
+    if _area2(poly) < 0:
+        poly = poly[::-1]
+    side = abs(nrm.x) > 0.95 and abs(nrm.z) < 0.2        # the flank that carries the stencil
+    pieces = []
+    def cut(pl, depth):
+        ar = abs(_area2(pl))
+        if depth < 4 and ar > srng.uniform(0.35, 0.75):
+            xs = [pt[0] for pt in pl]; ys = [pt[1] for pt in pl]
+            cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+            ang = (0 if max(xs) - min(xs) > max(ys) - min(ys) else math.pi / 2) + srng.uniform(-0.65, 0.65)
+            a, b = math.cos(ang), math.sin(ang)
+            cc = -(a * (cx + srng.uniform(-0.15, 0.15)) + b * (cy + srng.uniform(-0.15, 0.15)))
+            l, r = _clip_half(pl, a, b, cc), _clip_half(pl, -a, -b, -cc)
+            if len(l) >= 3 and len(r) >= 3 and min(abs(_area2(l)), abs(_area2(r))) > 0.05:
+                cut(l, depth + 1); cut(r, depth + 1); return
+        pieces.append(pl)
+    cut(poly, 0)
+    for pl in pieces:
+        top = (not side) and srng.random() < 0.3
+        sh = _offset_poly(pl, -0.035 if top else 0.022)
+        if not sh:
+            continue
+        cx = sum(pt[0] for pt in sh) / len(sh); cy = sum(pt[1] for pt in sh) / len(sh)
+        local = [(x - cx, y - cy) for x, y in sh]
+        ang = srng.uniform(-0.4, 0.4)                    # crease direction per slab
+        ca, sa = math.cos(ang), math.sin(ang)
+        local = [(x * ca - y * sa, x * sa + y * ca) for x, y in local]
+        lift = 0.06 if top else 0.018
+        ctr = c + X * cx + Y * cy + nrm * (lift + 0.045)
+        xd = X * ca - Y * sa
+        m = frame(ctr, xd, nrm)
+        if not side:
+            m = m @ Matrix.Rotation(srng.uniform(-0.02, 0.02), 4, 'X') @ Matrix.Rotation(srng.uniform(-0.02, 0.02), 4, 'Y')
+        fold = 0.0 if side else srng.choice((0.0, 0.0, 0.012, 0.022))
+        _plate(skin.bm, skin.bmr, local, m, 0.045, fold, srng,
+               0 if srng.random() < 0.62 else 1, srng.choice((2, 3, 4, 4, 5)) if not side else srng.choice((0, 2)))
+hull = make_obj('HULL | crew body', bm, [M['gun']], chassis)
+hull.modifiers.new('normals', 'WEIGHTED_NORMAL').keep_sharp = True
+skin.build('HULL | armour slabs', chassis)
+
+# lower chamfer applique slabs (the layered plates above the hips)
 lc_n = Vector((0.862, 0, -0.507))
 for s in (-1, 1):
     side = 'L' if s < 0 else 'R'
     for k, y in enumerate((-1.05, 0.05, 1.05)):
-        facet_plate('HULL %s | lower applique %d' % (side, k), chassis, 0.95, 0.72, M['armor2'],
-                    (s * 1.14, y, -0.8), (0, 1, 0), (s * lc_n.x, 0, lc_n.z), ridge=0.03, thick=0.05)
+        shard('HULL %s | lower applique %d' % (side, k), chassis, 0.95, 0.72, M['armor2'],
+              Vector((s * 1.14, y, -0.8)) + Vector((s * lc_n.x, 0, lc_n.z)) * 0.1, (0, 1, 0),
+              (s * lc_n.x, 0, lc_n.z), fold=0.03, thick=0.05, seed=31 + k + (s > 0) * 7)
 
 # engine deck slats at the rear of the roof
 for i in range(6):
@@ -580,21 +799,21 @@ def viewport(name, loc, rot, w=0.5, h=0.2):
 
 GLACIS = math.atan2(1.58, 1.3)              # glacis angle from the horizontal
 gl_n = Vector((0, -math.sin(GLACIS), math.cos(GLACIS)))
-viewport('OPTIC | front window', Vector((0, -1.6, 0.72)) + gl_n * 0.07, (-(math.pi / 2 - GLACIS), 0, 0),
+viewport('OPTIC | front window', Vector((0, -1.6, 0.72)) + gl_n * 0.2, (-(math.pi / 2 - GLACIS), 0, 0),
          w=0.62, h=0.22)
 uc_tilt = math.atan2(0.55, 0.48)            # upper strip normal elevation
 for s in (-1, 1):
     side = 'L' if s < 0 else 'R'
-    viewport('OPTIC %s | side window' % side, (s * 1.1, -0.85, 0.99), (-uc_tilt, 0, s * R(90)),
+    viewport('OPTIC %s | side window' % side, (s * 1.15, -0.85, 1.04), (-uc_tilt, 0, s * R(90)),
              w=0.5, h=0.18)
 
 # stencil, large, on the side panel (right in the picture; mirrored on the left)
 for s in (-1, 1):
     side = 'R' if s > 0 else 'L'
     rot = (R(90), 0, R(90) * s)
-    text('MARKING %s | IRON REQUIEM' % side, '"IRON REQUIEM"', 0.27, (s * 1.362, -0.2, 0.47),
+    text('MARKING %s | IRON REQUIEM' % side, '"IRON REQUIEM"', 0.27, (s * 1.42, 0.3, 0.47),
          rot, M['paint'], chassis)
-    text('MARKING %s | UNIT-06' % side, 'UNIT-06 // FIRE TEAM', 0.18, (s * 1.362, -0.2, 0.2),
+    text('MARKING %s | UNIT-06' % side, 'UNIT-06 // FIRE TEAM', 0.18, (s * 1.42, 0.3, 0.2),
          rot, M['paint'], chassis)
 
 # spoked drum at the rear of each flank, below the engines
@@ -668,7 +887,7 @@ box('TURRET | sight glass', (0.15, 0.02, 0.1), (-0.4, -0.72, 0.74), M['glass'], 
 
 def rocket_pod(name, parent, loc, cols, rows, size, red=False, rot=(0, 0, 0), brace=0):
     pod = box(name, size, loc, M['armor2'], parent, rot=rot, bevel=0.035, rivets=True,
-              rivet_face='+z', spacing=0.15)
+              rivet_face='+z', spacing=0.3)
     face = -size[1] / 2
     bm_t, bm_i, bm_r = bmesh.new(), bmesh.new(), bmesh.new()
     sx = (size[0] - 0.12) / cols; sz = (size[2] - 0.12) / rows
@@ -700,8 +919,8 @@ box('WEAPON | turret pod mount', (0.24, 0.3, 0.36), (0.34, 0.55, 0.78), M['gun']
 # asymmetric shoulder pods: left one forward, right one aft beside the engines (as in the picture)
 for s, y in ((-1, -1.1), (1, 0.55)):
     side = 'L' if s < 0 else 'R'
-    box('WEAPON %s | pod pylon' % side, (0.4, 0.5, 0.3), (s * 1.42, y, 0.95), M['gun'], chassis, bevel=0.03)
-    rocket_pod('WEAPON %s | shoulder rocket pod' % side, chassis, (s * 1.84, y, 1.15), 2, 3,
+    box('WEAPON %s | pod pylon' % side, (0.4, 0.5, 0.3), (s * 1.42, y, 1.2), M['gun'], chassis, bevel=0.03)
+    rocket_pod('WEAPON %s | shoulder rocket pod' % side, chassis, (s * 1.84, y, 1.4), 2, 3,
                (0.8, 0.9, 0.95), brace=s)
 cyl('COMMS | antenna mast A', 0.018, 1.6, (-0.45, 0.6, 1.75), M['gun'], tur, seg=8)
 cyl('COMMS | antenna mast B', 0.014, 1.1, (-0.62, 1.7, 1.75), M['gun'], chassis, seg=8)
@@ -730,7 +949,7 @@ for s in (-1, 1):
 # ---------------------------------------------------------------- legs
 # Reference: hip under the lower chamfer -> short thigh rising to a HIGH knee (~2.0 m) ->
 # big pauldron on the shin -> vertical boot skirt -> segmented wheel that turns into a claw.
-L1, L2 = 1.6, 1.8                  # femur, tibia (tarantula: high knee, splayed shin)
+L1, L2 = 2.1, 1.0                  # femur, tibia: long arched femur, low knee, near-vertical boot
 HIP_OFFSET = (1.02, 1.45, -0.85)
 ANKLE_TO_WHEEL = 0.38
 N_SHOES = 20
@@ -776,7 +995,7 @@ def shoe_drop(i):
 
 # chassis heights + foot targets (ankle position, world) for both modes
 CHASSIS_Z = {'wheel': 0.85 + HULL_H / 2, 'walker': 1.3 + HULL_H / 2}
-FOOT = {'wheel': {-1: (2.3, 3.1), 1: (2.45, 2.85)}, 'walker': {-1: (2.25, 3.15), 1: (2.45, 2.85)}}
+FOOT = {'wheel': {-1: (2.9, 2.6), 1: (2.8, 2.8)}, 'walker': {-1: (3.0, 2.55), 1: (2.85, 2.75)}}
 ANKLE_ZS = {'wheel': CIRCLE_CENTER_Z + ANKLE_TO_WHEEL, 'walker': WALKER_CENTER_Z + ANKLE_TO_WHEEL}
 
 def smooth(t):
@@ -784,67 +1003,8 @@ def smooth(t):
 
 def lerp(a, b, t): return a + (b - a) * t
 
-def loft(name, parent, rings, mat, n_exp=5.0, seg=32, crest=0.0, rivet_rings=(), smooth_=True):
-    """Solid segment lofted along local X through rounded-square (superellipse) sections.
-    rings: [(x, half_width, half_height, z_offset), ...]. crest adds a soft ridge on top."""
-    bm = bmesh.new()
-    loops = []
-    def ring_pts(x, w, h, zo):
-        pts = []
-        for k in range(seg):
-            t = 2 * math.pi * k / seg
-            c, s_ = math.cos(t), math.sin(t)
-            y = w * math.copysign(abs(c) ** (2 / n_exp), c)
-            z = h * math.copysign(abs(s_) ** (2 / n_exp), s_) + crest * max(0.0, s_) ** 12
-            pts.append(Vector((x, y, z + zo)))
-        return pts
-    for x, w, h, zo in rings:
-        loops.append([bm.verts.new(p) for p in ring_pts(x, w, h, zo)])
-    for a, b in zip(loops, loops[1:]):
-        for k in range(seg):
-            f = bm.faces.new((a[k], a[(k + 1) % seg], b[(k + 1) % seg], b[k])); f.smooth = smooth_
-    bm.faces.new(list(reversed(loops[0]))); bm.faces.new(loops[-1])
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    o = make_obj(name, bm, mat, parent, bevel=0.012, segs=2)
-    pts = []
-    for ri in rivet_rings:
-        x, w, h, zo = rings[ri]
-        pts += [p for k, p in enumerate(ring_pts(x, w * 1.004, h * 1.004, zo)) if k % 2 == 0]
-    if pts:
-        _rivets(name + ' rivets', o, pts, r=0.024)
-    return o
-
-def sheaths(prefix, parent, x0, x1, w0, h0, w1, h1, count, mats, zo=0.0, crest=0.05, bow=0.04):
-    """Overlapping armour sheaths along a limb segment, like the plates of an arthropod leg:
-    each sheath starts tucked in and ends in a flared lip that overlaps the next one."""
-    objs = []
-    step = (x1 - x0) / count
-    for i in range(count):
-        a, b = x0 + step * i - 0.06, x0 + step * (i + 1) + 0.02
-        def size(x, k):
-            t = (x - x0) / (x1 - x0)
-            return lerp(w0, w1, t) * k, lerp(h0, h1, t) * k
-        rings = []
-        for j, (x, k) in enumerate(((a, 0.93), (a + 0.06, 0.97), ((a + b) / 2, 1.0 + bow), (b - 0.07, 1.03),
-                                    (b - 0.02, 1.06), (b, 1.02))):
-            w, h = size(x, k)
-            rings.append((x, w, h, zo))
-        o = loft('%s sheath %d' % (prefix, i), parent, rings, mats[i % len(mats)], crest=crest,
-                 rivet_rings=(1, 4))
-        objs.append(o)
-        # layered plates on top and both sides: square, slightly curved, riveted
-        wm, hm = size((a + b) / 2, 1.0 + bow)
-        ln = (b - a) * 0.86
-        pm = mats[(i + 1) % len(mats)]
-        facet_plate('%s plate top %d' % (prefix, i), o, ln, wm * 2.1, pm, ((a + b) / 2 + 0.03, 0, zo + hm + 0.04),
-                    (1, 0, -0.06), (0.06, 0, 1), ridge=0.09, thick=0.05, taper=-0.08, spacing=0.14, clip=0.22)
-        for sg in (-1, 1):
-            facet_plate('%s plate side %d' % (prefix, i), o, ln * 0.92, hm * 1.8, pm,
-                        ((a + b) / 2, sg * (wm + 0.035), zo), (1, 0, 0), (0, sg, 0),
-                        ridge=0.05, thick=0.045, taper=-0.06, spacing=0.14, clip=0.22)
-    return objs
-
 def build_leg(tag, sx, sy):
+    seed = (sx > 0) * 2 + (sy > 0)
     hip_local = Vector((sx * HIP_OFFSET[0], sy * HIP_OFFSET[1], HIP_OFFSET[2]))
     box('LEG %s | hip bracket' % tag, (0.5, 0.75, 0.55), hip_local + Vector((-sx * 0.05, 0, 0.12)),
         M['gun'], chassis, bevel=0.04)
@@ -853,45 +1013,67 @@ def build_leg(tag, sx, sy):
     for s in (-1, 1):
         cyl('LEG %s | hip cap' % tag, 0.24, 0.08, (0, 0, s * 0.43), M['steel'], hd, bevel=0.02)
         cyl('LEG %s | hip bolt' % tag, 0.08, 0.05, (0, 0, s * 0.48), M['rivet'], hd, seg=12)
-    # femur: rises steeply to a high knee; thickens toward the knee like a tarantula's
+
+    # FEMUR: a dark box-beam frame with its ram, roofed by big creased slabs (a peaked
+    # carapace) and side slabs that hang over it, overlapping like slate.
     thigh = empty('LEG %s | thigh pitch' % tag, hip)
-    sheaths('LEG %s | femur' % tag, thigh, 0.2, L1 - 0.25, 0.27, 0.25, 0.36, 0.33, 3,
-            (M['armor'], M['armor2']), zo=0.04)
-    cyl('LEG %s | femur ram cylinder' % tag, 0.08, 0.6, (0.45, 0, -0.36), M['gun'], thigh, rot=(0, R(90), 0), seg=16)
-    cyl('LEG %s | femur ram rod' % tag, 0.045, 0.6, (0.98, 0, -0.36), M['steel'], thigh, rot=(0, R(90), 0), seg=12)
-    tube('LEG %s | femur hose' % tag, rounded_path([(0.1, 0.22, -0.2), (0.7, 0.3, -0.42), (1.3, 0.24, -0.25)], 0.15),
+    box('LEG %s | femur frame' % tag, (L1 - 0.5, 0.34, 0.3), (L1 / 2, 0, 0), M['gun'], thigh, bevel=0.03)
+    for x in (0.55, 1.05, 1.55):
+        box('LEG %s | femur rib' % tag, (0.06, 0.42, 0.38), (x, 0, 0), M['gun'], thigh, bevel=0.01)
+    cyl('LEG %s | femur ram cylinder' % tag, 0.085, 0.75, (0.6, 0, -0.33), M['gun'], thigh, rot=(0, R(90), 0), seg=16)
+    cyl('LEG %s | femur ram rod' % tag, 0.045, 0.75, (1.25, 0, -0.33), M['steel'], thigh, rot=(0, R(90), 0), seg=12)
+    tube('LEG %s | femur hose' % tag, rounded_path([(0.1, 0.2, -0.2), (0.8, 0.27, -0.4), (1.7, 0.22, -0.25)], 0.15),
          0.028, M['black'], thigh)
-    knee = empty('LEG %s | knee pitch' % tag, thigh, (L1, 0, 0))
-    kd = cyl('LEG %s | knee drum' % tag, 0.33, 0.96, (0, 0, 0), M['gun'], knee, rot=(R(90), 0, 0), bevel=0.03)
-    for s in (-1, 1):
-        cyl('LEG %s | knee cap' % tag, 0.25, 0.1, (0, 0, s * 0.51), M['steel'], kd, bevel=0.02)
-        cyl('LEG %s | knee bolt' % tag, 0.09, 0.06, (0, 0, s * 0.58), M['rivet'], kd, seg=12)
-    # patella: a rounded cap over the top of the knee
-    loft('LEG %s | patella' % tag, knee, [(-0.42, 0.3, 0.26, 0.2), (-0.3, 0.38, 0.32, 0.22), (0.0, 0.42, 0.36, 0.24),
-                                          (0.3, 0.38, 0.32, 0.2), (0.4, 0.3, 0.24, 0.17)],
-         M['armor2'], crest=0.06, rivet_rings=(1, 3))
-    # tibia: long, flaring toward the foot. The last sheath is the hood over the claw and
-    # telescopes up the shin in wheel mode.
-    sheaths('LEG %s | tibia' % tag, knee, 0.3, L2 - 0.35, 0.34, 0.31, 0.46, 0.42, 3,
-            (M['armor'], M['armor2']), zo=0.03)
-    hood = empty('FOOT %s | hood slide' % tag, knee, size=0.15)
-    loft('LEG %s | tibia hood' % tag, hood,
-         [(L2 - 0.45, 0.44, 0.4, 0.03), (L2 - 0.38, 0.48, 0.44, 0.03), (L2 - 0.05, 0.53, 0.5, 0.04),
-          (L2 + 0.22, 0.56, 0.52, 0.05), (L2 + 0.3, 0.6, 0.55, 0.05), (L2 + 0.34, 0.56, 0.5, 0.05)],
-         M['armor'], crest=0.06, rivet_rings=(1, 4))
-    box('FOOT %s | lock pin' % tag, (0.12, 0.12, 0.06), (L2 + 0.1, 0.3, 0.6), M['orange'], hood, bevel=0.01)
-    facet_plate('FOOT %s | hood plate top' % tag, hood, 0.72, 1.2, M['armor2'], (L2 - 0.02, 0, 0.6),
-                (1, 0, -0.1), (0.1, 0, 1), ridge=0.11, thick=0.05, taper=-0.1, clip=0.25)
+    fa = Slabs(100 + seed)
+    fa.row((0.25, 0, 0.27), (1, 0, -0.04), (0.04, 0, 1), 1.1, 0.8, 2, fold=0.12, taper=-0.12, over='end')
     for sg in (-1, 1):
-        facet_plate('FOOT %s | hood plate side' % tag, hood, 0.7, 0.95, M['armor2'], (L2 - 0.02, sg * 0.6, 0.05),
-                    (1, 0, 0), (0, sg, 0), ridge=0.06, thick=0.05, taper=-0.1, clip=0.25)
-        # claw guards: hang past the hood and wrap the claw, like the plates around the reference's feet
-        facet_plate('FOOT %s | claw guard' % tag, hood, 0.42, 0.8, M['armor'], (L2 + 0.4, sg * 0.53, 0.02),
-                    (1, sg * 0.02, 0), (0, sg, 0), ridge=0.07, thick=0.05, taper=0.2, clip=0.3)
-    cyl('LEG %s | tibia ram cylinder' % tag, 0.085, 0.7, (0.55, 0, -0.38), M['gun'], knee, rot=(0, R(90), 0), seg=16)
-    cyl('LEG %s | tibia ram rod' % tag, 0.05, 0.6, (1.15, 0, -0.38), M['steel'], knee, rot=(0, R(90), 0), seg=12)
+        fa.row((0.2, sg * 0.3, 0.02), (1, 0, 0), (0, sg, 0.45), 1.6, 0.52, 3, fold=0.05, thick=0.05,
+               taper=-0.2, lift=0.03, over='end')
+    fa.build('LEG %s | femur armour' % tag, thigh)
+    shard('LEG %s | femur carapace' % tag, thigh, 0.95, 0.95, M['armor'], (1.5, 0, 0.36),
+          (1, 0, -0.12), (0.12, 0, 1), fold=0.15, thick=0.065, taper=-0.12, seed=200 + seed, bolts=5)
+
+    # KNEE: the drum with its caps, under a big angled cop
+    knee = empty('LEG %s | knee pitch' % tag, thigh, (L1, 0, 0))
+    kd = cyl('LEG %s | knee drum' % tag, 0.32, 0.9, (0, 0, 0), M['gun'], knee, rot=(R(90), 0, 0), bevel=0.03)
+    for s in (-1, 1):
+        cyl('LEG %s | knee cap' % tag, 0.25, 0.1, (0, 0, s * 0.48), M['steel'], kd, bevel=0.02)
+        cyl('LEG %s | knee bolt' % tag, 0.09, 0.06, (0, 0, s * 0.55), M['rivet'], kd, seg=12)
+        cyl('LEG %s | knee disc' % tag, 0.16, 0.05, (0, 0, s * 0.58), M['gun'], kd, seg=20)
+
+    # TIBIA: a near-vertical pillar that flares into a boot. Dark frame + ram inside,
+    # an upper ring of slabs, and a lower ring (the hood) that hangs over the claw and
+    # telescopes up the shin in wheel mode.
+    box('LEG %s | tibia frame' % tag, (L2 - 0.3, 0.4, 0.38), (L2 / 2 + 0.05, 0, 0), M['gun'], knee, bevel=0.03)
+    cyl('LEG %s | tibia ram cylinder' % tag, 0.085, 0.6, (0.45, 0, -0.32), M['gun'], knee, rot=(0, R(90), 0), seg=16)
+    cyl('LEG %s | tibia ram rod' % tag, 0.05, 0.5, (0.95, 0, -0.32), M['steel'], knee, rot=(0, R(90), 0), seg=12)
     tube('LEG %s | tibia hose' % tag,
-         rounded_path([(-0.2, 0.35, -0.1), (0.3, 0.42, -0.35), (1.0, 0.38, -0.3)], 0.12), 0.03, M['black'], knee)
+         rounded_path([(-0.2, 0.32, -0.1), (0.3, 0.38, -0.3), (1.0, 0.36, -0.28)], 0.12), 0.03, M['black'], knee)
+    ta = Slabs(300 + seed)
+    # knee cop: two wide creased slabs over the joint, angled up toward the femur
+    ta.add((-0.1, 0, 0.38), (1, 0, -0.45), (0.45, 0, 1), 0.7, 0.98, fold=0.14, thick=0.065, taper=0.2, bolts=4)
+    ta.add((0.22, 0, 0.38), (1, 0, -0.1), (0.1, 0, 1), 0.6, 0.9, fold=0.12, thick=0.06, taper=0.1, bolts=3)
+    F = 0.16                                    # flare toward the foot
+    ta.row((0.35, 0, 0.3), (1, 0, F), (-F, 0, 1), 0.55, 0.8, 1, fold=0.1, taper=-0.15)
+    for sg in (-1, 1):
+        ta.row((0.15, sg * 0.31, 0.02), (1, sg * F, 0), (0, sg, 0.1), 0.7, 0.62, 2, fold=0.06,
+               thick=0.05, taper=-0.18, lift=0.03)
+    ta.row((0.2, 0, -0.29), (1, 0, -F * 0.6), (0, 0, -1), 0.6, 0.55, 1, fold=0.05, thick=0.05, taper=-0.1)
+    ta.build('LEG %s | tibia armour' % tag, knee)
+
+    hood = empty('FOOT %s | hood slide' % tag, knee, size=0.15)
+    ha = Slabs(400 + seed)
+    ha.row((L2 - 0.62, 0, 0.47), (1, 0, F), (-F, 0, 1), 1.25, 1.0, 3, fold=0.13, thick=0.06, taper=-0.15)
+    for sg in (-1, 1):
+        ha.row((L2 - 0.65, sg * 0.52, 0.05), (1, sg * F, 0), (0, sg, 0.12), 1.0, 0.85, 2, fold=0.07,
+               thick=0.055, taper=-0.2, lift=0.035)
+        # claw guards: lower slabs that wrap the sides of the claw, tapering to a point
+        ha.add((L2 + 0.42, sg * 0.62, 0.08), (1, sg * 0.05, 0), (0, sg, 0.05), 0.55, 0.8, fold=0.06,
+               thick=0.05, taper=0.35, bolts=3, roll=0.05)
+    ha.row((L2 - 0.55, 0, -0.45), (1, 0, -F * 0.6), (0, 0, -1), 0.9, 0.75, 2, fold=0.06, thick=0.05,
+           taper=-0.15)
+    ha.build('FOOT %s | hood armour' % tag, hood)
+    box('FOOT %s | lock pin' % tag, (0.12, 0.12, 0.06), (L2 + 0.05, 0.3, 0.66), M['orange'], hood, bevel=0.01)
 
     ankle = empty('LEG %s | ankle pitch' % tag, knee, (L2, 0, 0))
     foot = empty('FOOT %s | upright' % tag, ankle)
@@ -955,7 +1137,7 @@ def pose(t):
             (pc, ac), (pd, ad) = shoe_circle(i), shoe_drop(i)
             sh.location = pc.lerp(pd, t)
             sh.rotation_euler = (lerp(ac, ad, t), 0, 0)
-        lg['hood'].location = (lerp(-0.5, 0.0, t), 0, 0)     # hood telescopes up the shin in wheel mode
+        lg['hood'].location = (lerp(-0.35, 0.0, t), 0, 0)     # hood telescopes up the shin in wheel mode
 
 def key_all(frame):
     chassis.keyframe_insert('location', frame=frame)
@@ -1126,7 +1308,7 @@ if DAMAGE:
     # torn-off lower applique hanging from one corner, exposing the frame and cut wiring
     bend('HULL R | lower applique 0', (0.45, 0.33, 0.0), 'Z', R(-20))
     bend('HULL R | lower applique 0', (0.45, 0.33, 0.0), 'X', R(14))
-    facet_plate('DAMAGE | exposed frame', chassis, 0.9, 0.68, M['black'], (1.12, -1.05, -0.79),
+    facet_plate('DAMAGE | exposed frame', chassis, 0.9, 0.68, M['black'], (1.19, -1.05, -0.83),
                 (0, 1, 0), (0.862, 0, -0.507), ridge=0.0, thick=0.02, rivets=False, bevel=0.0)
     for k in range(3):
         y0 = -1.35 + 0.22 * k
@@ -1134,8 +1316,8 @@ if DAMAGE:
              [(1.12, y0, -0.72), (1.25, y0 + 0.05, -0.85), (1.33 + 0.03 * k, y0 + 0.02, -1.05 - 0.1 * k),
               (1.36 + 0.03 * k, y0 + 0.07, -1.25 - 0.12 * k)], 0.018,
              (M['orange'], M['black'], M['weld'])[k], chassis)
-    # a femur sheath on the front-right leg knocked loose
-    bend('LEG R_F | femur sheath 1', (0.2, 0.3, 0.0), 'Z', R(7))
+    # the femur carapace on the front-right leg knocked loose
+    bend('LEG R_F | femur carapace', (-0.5, 0.4, 0.0), 'X', R(-9))
     # bent antennae
     bend('COMMS | antenna mast B', (0, 0, -0.55), 'X', R(38))
     bend('COMMS | antenna mast A', (0, 0, -0.8), 'Y', R(-9))
@@ -1290,10 +1472,10 @@ for k, (dist, alpha) in enumerate(((11, 0.18), (17, 0.3), (26, 0.42), (40, 0.65)
 def aim(obj, point):
     obj.rotation_euler = (Vector(point) - obj.location).to_track_quat('-Z', 'Y').to_euler()
 
-cam_data = bpy.data.cameras.new('CAMERA | hero'); cam_data.lens = 34
+cam_data = bpy.data.cameras.new('CAMERA | hero'); cam_data.lens = 52
 cam = bpy.data.objects.new('CAMERA | hero three-quarter', cam_data); COLL.objects.link(cam)
-cam.location = (9.2, -5.9, 1.5); aim(cam, (-0.3, 0.05, 2.2)); scene.camera = cam
-cam_data.dof.use_dof = True; cam_data.dof.focus_distance = 10.5; cam_data.dof.aperture_fstop = 5.6
+cam.location = (14.7, -9.6, 2.1); aim(cam, (-0.3, 0.05, 2.1)); scene.camera = cam
+cam_data.dof.use_dof = True; cam_data.dof.focus_distance = 16.5; cam_data.dof.aperture_fstop = 5.6
 
 def light(name, kind, loc, energy, size=1.0, color=(1, 1, 1), target=(0, 0, 2)):
     ld = bpy.data.lights.new(name, kind); ld.energy = energy; ld.color = color
@@ -1348,5 +1530,5 @@ if bpy.context.screen:
     for area in bpy.context.screen.areas:
         if area.type == 'VIEW_3D':
             area.spaces.active.shading.type = 'RENDERED' if RENDER_ENGINE == 'CYCLES' else 'MATERIAL'
-print('IRON REQUIEM v2 built: %d objects. Frames 1-24 wheels, 24-48 transform, 48-72 walker.'
+print('IRON REQUIEM v4 built: %d objects. Frames 1-24 wheels, 24-48 transform, 48-72 walker.'
       % len(bpy.data.objects))
