@@ -182,6 +182,21 @@ def mat_worn(name, color, rust=(0.075, 0.032, 0.016), metallic=0.55, rough=0.5,
     rust_mask = math('MAXIMUM', math('MAXIMUM', patches, patches2, 250, x=-1300),
                      math('MAXIMUM', streak, bleed, 0, x=-650), 150, x=-500)
 
+    # scratches and gouges: cell borders of a stretched Voronoi are always hair-thin lines
+    scr = None
+    for k, (rot, st) in enumerate((((0.3, 0.5, 0.2), (1.5, 1.5, 14)), ((1.1, -0.4, 0.9), (12, 1.2, 1.2)))):
+        mp = N.new('ShaderNodeMapping'); mp.location = (-2200, -2100 - 200 * k)
+        mp.inputs['Rotation'].default_value = rot; mp.inputs['Scale'].default_value = st
+        L.new(tc.outputs['Object'], mp.inputs['Vector'])
+        vo = N.new('ShaderNodeTexVoronoi'); vo.feature = 'DISTANCE_TO_EDGE'; vo.location = (-2000, -2100 - 200 * k)
+        vo.inputs['Scale'].default_value = 2.5
+        L.new(mp.outputs['Vector'], vo.inputs['Vector'])
+        line = remap(vo.outputs['Distance'], 0.012, 0.0, -2100 - 200 * k, x=-1100)
+        line = math('MULTIPLY', line, remap(noise(1.5, 2, -2500 - 200 * k), 0.6, 0.68, -2500 - 200 * k),
+                    -2100 - 200 * k, x=-900)
+        scr = line if scr is None else math('MAXIMUM', scr, line, -2200, x=-700)
+    edge_mask = math('MAXIMUM', edge_mask, math('MULTIPLY', scr, edge * 0.9, -2200, x=-550), -700, x=-450)
+
     # --- colour ------------------------------------------------------------
     tone = noise(6, 6, 500)
     paint = mix(remap(tone, 0.35, 0.7, 500), color, tuple(c * 0.7 for c in color), 500, -1250)  # faded/blotchy paint
@@ -268,8 +283,8 @@ def bm_box(bm, size, loc=(0, 0, 0), rot=(0, 0, 0), mat_index=0):
         f.material_index = mat_index
     return r['verts']
 
-def bm_cyl(bm, radius, depth, loc=(0, 0, 0), rot=(0, 0, 0), seg=32, radius2=None, mat_index=0):
-    r = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=seg,
+def bm_cyl(bm, radius, depth, loc=(0, 0, 0), rot=(0, 0, 0), seg=32, radius2=None, mat_index=0, cap=True):
+    r = bmesh.ops.create_cone(bm, cap_ends=cap, cap_tris=False, segments=seg,
                               radius1=radius, radius2=radius if radius2 is None else radius2,
                               depth=depth)
     bmesh.ops.transform(bm, matrix=_mat4(loc, rot), verts=r['verts'])
@@ -811,6 +826,188 @@ for f in (1, 24) + tuple(range(26, 49, 2)) + (72,):
 tur.rotation_euler = (0, 0, 0); tur.keyframe_insert('rotation_euler', frame=24)
 tur.rotation_euler = (0, 0, R(-12)); tur.keyframe_insert('rotation_euler', frame=48)
 tur.rotation_euler = (0, 0, R(-8)); tur.keyframe_insert('rotation_euler', frame=72)
+
+# ---------------------------------------------------------------- battle damage
+# Done in the walker pose: impacts are ray-cast onto the evaluated armour and parented
+# to whatever they hit, so they stay stuck to it through the whole animation.
+DAMAGE = True
+rng = random.Random(1906)
+
+def mat_soot(name):
+    """Scorch mark: dark soot fading out radially (alpha) with a ragged edge."""
+    m, nt, bs = _new_mat(name)
+    N, L = nt.nodes, nt.links
+    bs.inputs['Base Color'].default_value = (0.012, 0.01, 0.009, 1)
+    bs.inputs['Roughness'].default_value = 0.95
+    tc = N.new('ShaderNodeTexCoord'); tc.location = (-900, 0)
+    gr = N.new('ShaderNodeTexGradient'); gr.gradient_type = 'SPHERICAL'; gr.location = (-650, 100)
+    L.new(tc.outputs['Object'], gr.inputs['Vector'])
+    nz = N.new('ShaderNodeTexNoise'); nz.location = (-650, -150)
+    nz.inputs['Scale'].default_value = 4.0; nz.inputs['Detail'].default_value = 8
+    L.new(tc.outputs['Object'], nz.inputs['Vector'])
+    mul = N.new('ShaderNodeMath'); mul.operation = 'MULTIPLY'; mul.location = (-400, 0)
+    L.new(gr.outputs['Fac'], mul.inputs[0]); L.new(nz.outputs['Fac'], mul.inputs[1])
+    mr = N.new('ShaderNodeMapRange'); mr.location = (-200, 0)
+    mr.inputs['From Min'].default_value = 0.05; mr.inputs['From Max'].default_value = 0.4
+    mr.inputs['To Max'].default_value = 0.92
+    L.new(mul.outputs[0], mr.inputs['Value'])
+    tr = N.new('ShaderNodeBsdfTransparent'); tr.location = (300, 200)
+    ms = N.new('ShaderNodeMixShader'); ms.location = (750, 100)
+    out = next(n for n in N if n.type == 'OUTPUT_MATERIAL'); out.location = (950, 100)
+    L.new(mr.outputs['Result'], ms.inputs[0]); L.new(tr.outputs[0], ms.inputs[1])
+    L.new(bs.outputs[0], ms.inputs[2]); L.new(ms.outputs[0], out.inputs['Surface'])
+    try:
+        m.surface_render_method = 'DITHERED'
+    except AttributeError:
+        m.blend_method = 'HASHED'
+    return m
+
+M['soot'] = mat_soot('13 | scorch soot')
+M['weld'] = mat_worn('14 | weld bead', (0.06, 0.055, 0.06), metallic=0.9, rough=0.4, rust_amount=0.7,
+                     bump=0.8, chips=0.0, dust=0.2)
+
+ARMOUR = ('HULL', 'TURRET', 'LEG', 'FOOT', 'WEAPON', 'ENGINE', 'CANNON')
+
+def _armour_hit(origin, target):
+    dg = bpy.context.evaluated_depsgraph_get()
+    hit, loc, nor, _, ob, _ = scene.ray_cast(dg, origin, (target - origin).normalized())
+    if not hit or ob is None:
+        return None
+    ob = ob.original
+    if not ob.name.startswith(ARMOUR) or 'rivet' in ob.name or 'glass' in ob.name or ob.type != 'MESH':
+        return None
+    return loc, nor.normalized(), ob
+
+def _stick(o, host, loc, nor, spin=None, lift=0.004):
+    rot = nor.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+    rot = rot @ Matrix.Rotation(rng.uniform(0, 6.283) if spin is None else spin, 4, 'Z')
+    COLL.objects.link(o)
+    o.parent = host
+    o.matrix_parent_inverse = host.matrix_world.inverted()
+    o.matrix_basis = Matrix.Translation(loc + nor * lift) @ rot
+    return o
+
+def _mesh_obj(name, bm, mats):
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    for m_ in mats: me.materials.append(m_)
+    return bpy.data.objects.new(name, me)
+
+def bullet_hole(host, loc, nor, r):
+    """Small-calibre hit: raised splash lip of bare steel around a dark hole."""
+    bm = bmesh.new()
+    bm_cyl(bm, r * 1.9, r * 0.5, (0, 0, 0), seg=14, radius2=r * 1.05, cap=False)  # splash lip (open)
+    bm_cyl(bm, r * 1.1, r * 0.1, (0, 0, -0.01), seg=14, mat_index=1)               # dark hole
+    _stick(_mesh_obj('DAMAGE | bullet hit', bm, [M['steel'], M['black']]), host, loc, nor, lift=0.0)
+
+def shell_impact(host, loc, nor, r):
+    """Heavy hit: punched crater with torn metal petals curling outwards + soot."""
+    bm = bmesh.new()
+    bm_cyl(bm, r * 0.85, r * 0.1, (0, 0, -0.01), seg=20, mat_index=1)             # dark hole
+    bm_cyl(bm, r * 1.15, r * 0.35, (0, 0, 0.0), seg=20, radius2=r * 0.8, cap=False)  # crater rim (open)
+    n = rng.randint(6, 9)
+    for i in range(n):
+        a = 2 * math.pi * i / n + rng.uniform(-0.2, 0.2)
+        ln = r * rng.uniform(0.5, 0.95)
+        # a torn shard: thin wedge hinged on the rim and bent outward/up
+        v = bmesh.ops.create_cone(bm, cap_ends=True, segments=3, radius1=r * 0.22, radius2=0.004,
+                                  depth=ln)['verts']
+        mtx = (Matrix.Rotation(a, 4, 'Z') @ Matrix.Translation((r * 0.95, 0, r * 0.08)) @
+               Matrix.Rotation(R(90 - rng.uniform(15, 60)), 4, 'Y') @ Matrix.Translation((0, 0, ln / 2)) @
+               Matrix.Diagonal((1, 0.18, 1, 1)))
+        bmesh.ops.transform(bm, matrix=mtx, verts=v)
+    o = _stick(_mesh_obj('DAMAGE | shell impact', bm, [M['steel'], M['black']]), host, loc, nor, lift=0.0)
+    for k in range(2):  # two soot layers, different sizes, so the falloff is uneven
+        bm = bmesh.new(); bmesh.ops.create_circle(bm, cap_ends=True, segments=32, radius=1.0)
+        s = _stick(_mesh_obj('DAMAGE | scorch', bm, [M['soot']]), host, loc, nor, lift=0.006 + 0.002 * k)
+        s.matrix_basis = s.matrix_basis @ Matrix.Diagonal((r * (4.5 - k * 1.5),) * 3 + (1,))
+    return o
+
+def weld_patch(host, loc, nor):
+    """Field repair: a crooked plate welded over damage, with a bead around it."""
+    w, h = rng.uniform(0.22, 0.4), rng.uniform(0.18, 0.3)
+    bm = bmesh.new(); bm_box(bm, (w, h, 0.025), (0, 0, 0.012))
+    pl = _stick(_mesh_obj('DAMAGE | weld patch plate', bm, [M['armor2']]), host, loc, nor)
+    pts = rounded_path([(-w / 2, -h / 2, 0.0), (w / 2, -h / 2, 0.0), (w / 2, h / 2, 0.0),
+                        (-w / 2, h / 2, 0.0), (-w / 2, -h / 2 + 0.001, 0.0)], r=0.03)
+    t = tube('DAMAGE | weld bead', pts, 0.011, M['weld'], pl)
+    t.data.bevel_resolution = 2
+
+def scattered(n, pick):
+    """Fire n rays from the camera side of the machine; call pick(host, loc, nor) per hit."""
+    done = tries = 0
+    while done < n and tries < n * 40:
+        tries += 1
+        az, el = R(rng.uniform(-110, 40)), R(rng.uniform(-8, 40))
+        origin = Vector((math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el))) * 9
+        origin.z += 2.5
+        target = Vector((rng.uniform(-1.3, 1.3), rng.uniform(-2.6, 2.6), rng.uniform(0.5, 4.0)))
+        h = _armour_hit(origin, target)
+        if h:
+            pick(h[2], h[0], h[1]); done += 1
+
+def burst(host, loc, nor):
+    """A short burst: a cluster of 4-9 bullet hits spread over the surface."""
+    t1 = nor.orthogonal().normalized(); t2 = nor.cross(t1)
+    bullet_hole(host, loc, nor, rng.uniform(0.022, 0.035))
+    for _ in range(rng.randint(3, 8)):
+        o = loc + nor * 0.3 + (t1 * rng.uniform(-0.35, 0.35) + t2 * rng.uniform(-0.25, 0.25))
+        h = _armour_hit(o, o - nor)
+        if h:
+            bullet_hole(h[2], h[0], h[1], rng.uniform(0.018, 0.032))
+
+def remove_tree(name):
+    o = bpy.data.objects.get(name)
+    if o:
+        for c in list(o.children_recursive):
+            bpy.data.objects.remove(c, do_unlink=True)
+        bpy.data.objects.remove(o, do_unlink=True)
+
+def bend(name, pivot_local, axis, angle, nudge=(0, 0, 0)):
+    """Rotate a part about a point in its own space (a plate hanging off one bolt, a bent mast)."""
+    o = bpy.data.objects.get(name)
+    if not o:
+        return None
+    c = Vector(pivot_local)
+    o.matrix_basis = (o.matrix_basis @ Matrix.Translation(c) @ Matrix.Rotation(angle, 4, axis) @
+                      Matrix.Translation(-c) @ Matrix.Translation(nudge))
+    return o
+
+if DAMAGE:
+    scene.frame_set(72)
+    # torn-off plate hanging from one corner bolt, with the gap behind it showing wiring
+    bend('HULL R | chamfer plate 0', (0.27, -0.55, 0.03), 'X', R(-22))
+    bend('HULL R | chamfer plate 0', (0.27, -0.55, 0.03), 'Z', R(-8))
+    gap = box('DAMAGE | exposed frame', (0.5, 1.0, 0.03), (1.085, -1.2, 0.55), M['black'], chassis,
+              rot=(0, R(44), 0), bevel=0.01)
+    for k in range(3):
+        y0 = -1.35 + 0.2 * k
+        tube('DAMAGE | severed cable %d' % k,
+             [(1.05, y0, 0.55), (1.2, y0 + 0.05, 0.42), (1.34 + 0.03 * k, y0 + 0.02, 0.2 - 0.12 * k),
+              (1.38 + 0.03 * k, y0 + 0.06, 0.02 - 0.12 * k)], 0.018,
+             (M['orange'], M['black'], M['weld'])[k], chassis)
+    # a shot-off boot shell on the front-right foot and a cheek scale knocked crooked
+    remove_tree('FOOT R_F | boot shell 4')
+    bend('FOOT R_F | cheek scale 2', (0, 0.4, 0.2), 'X', R(16))
+    # bent antenna, damaged rear left mast
+    bend('COMMS | antenna mast B', (0, 0, -0.55), 'X', R(38))
+    bend('COMMS | antenna mast A', (0, 0, -0.8), 'Y', R(-9))
+    # cracked optic: one front slit glass goes dull and gets a hit
+    g = bpy.data.objects.get('OPTIC | front slit R glass')
+    if g:
+        g.data.materials[0] = mat_plain('07b | shattered optics', (0.06, 0.07, 0.07), 0.1, 0.6)
+
+    # targeted heavy hits where they read best from the hero camera, then random ones
+    for origin, target in (((6, -3, 3.1), (1.2, -0.6, 3.0)),     # right flank near the stencil
+                           ((6, -6, 4.5), (1.5, -1.4, 3.75)),    # shoulder rocket pod
+                           ((2, -7, 3.2), (0.5, -2.3, 3.1)),     # glacis
+                           ((7, -4, 2.0), (2.6, -2.4, 2.4))):    # front right leg
+        h = _armour_hit(Vector(origin), Vector(target))
+        if h:
+            shell_impact(h[2], h[0], h[1], rng.uniform(0.09, 0.13))
+    scattered(2, lambda o, l, n: shell_impact(o, l, n, rng.uniform(0.07, 0.1)))
+    scattered(9, burst)
+    scattered(5, weld_patch)
+    print('Battle damage applied.')
 
 # ---------------------------------------------------------------- set dressing
 bm = bmesh.new()
