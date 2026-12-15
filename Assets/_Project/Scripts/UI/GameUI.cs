@@ -300,6 +300,13 @@ namespace IronRequiem
             float br = MechInput.BoostRadius / scale;
             Circle(bc, br, Prims.Disc, new Color(1f, 0.6f, 0.2f, MechInput.BoostHeld ? 0.75f : 0.35f));
             Label(new Rect(bc.x - br, bc.y - 20f, br * 2f, 40f), "BOOST", new GUIStyle(buttonStyle) { fontSize = 28 }, Bone);
+
+            var mc = ToGui(MechInput.ModeCenter);
+            float mr = MechInput.ModeRadius / scale;
+            var player = gm.Mission != null ? gm.Mission.Player : null;
+            bool walking = player != null && player.Walking;
+            Circle(mc, mr, Prims.Disc, new Color(0.55f, 0.6f, 0.45f, MechInput.ModeHeld ? 0.75f : 0.35f));
+            Label(new Rect(mc.x - mr, mc.y - 20f, mr * 2f, 40f), walking ? "WHEELS" : "WALK", new GUIStyle(buttonStyle) { fontSize = 24 }, Bone);
         }
 
         void DrawEnding()

@@ -1,13 +1,16 @@
 using System;
 using UnityEngine;
+using L = IronRequiem.Unit06Layout;
 
 namespace IronRequiem
 {
     /// <summary>
-    /// The pilot's HF-6 "DIRGE": a heavy humanoid walker with arm weapons and back thrusters for
-    /// long boost jumps. Movement has mass: it accelerates and brakes over time, the legs turn at
-    /// a limited rate and step procedurally, the torso twists toward the aim on a servo, and the
-    /// hips ride on springs. Stats come from the pilot's implants; feel comes from <see cref="Tuning"/>.
+    /// The pilot's UNIT-06: a wheel-walker that changes mode on the move.
+    /// Wheel mode drives like a heavy car: fast, turns with its wheels, drifts a little.
+    /// Walking mode closes armour shells round the wheels into feet: slow, can strafe, steadier
+    /// aim and less damage taken. The turret aims wherever the camera looks, whatever the hull
+    /// is doing, and fires once it has come round. Back thrusters give boost jumps in both modes.
+    /// Stats come from the pilot's implants; feel comes from <see cref="Tuning"/>.
     /// </summary>
     [RequireComponent(typeof(CharacterController))]
     public class PlayerMech : MonoBehaviour, IDamageable
@@ -23,6 +26,12 @@ namespace IronRequiem
         public bool ControlsLocked { get; set; }
         public bool Grounded => cc.isGrounded;
 
+        /// <summary>True in walking mode (or on the way to it).</summary>
+        public bool Walking => modeTarget == 1;
+        /// <summary>0 = wheel mode, 1 = walking mode, in between while transforming.</summary>
+        public float ModeBlend => modeT;
+        public bool Transforming => modeT > 0f && modeT < 1f;
+
         public event Action Died;
 
         [Tooltip("Live-tweakable feel values. Changes made in Play mode reset when you stop.")]
@@ -34,19 +43,21 @@ namespace IronRequiem
         CharacterController cc;
         CameraRig rig;
         MissionController mission;
-        MechRig body;
-        MechGait gait;
+        Unit06Rig body;
+        QuadFeet feet;
 
         MoveState state;
-        float stateTime, groundLostTime, recovery, boostHoldTime, fireCooldown, thrust, barrelSpeed;
-        bool boostLatched, walkingBackward, turningInPlace, leftArmNext;
+        float stateTime, groundLostTime, recovery, boostHoldTime, fireCooldown, thrust;
+        bool boostLatched, modeLatched, reversing;
+        int modeTarget, shotCount;
+        float modeT;
         Vector3 velocity;
-        float heading, headingVel, torsoServo;
-        SecondOrder hipSpring, swaySpring, torsoSpring, headYawSpring, armPitchSpring;
+        float heading, headingVel, steer, wheelSpin;
+        float turretServo, gunKick;
+        SecondOrder rideSpring, turretSpring, gunSpring, steerSpring;
         SecondOrder3 leanSpring;
-        readonly SecondOrder[] recoil = new SecondOrder[2];
+        Vector3 gunRest;
 
-        const float ReferenceSpeed = 7f;
         const float JumpFuelCost = 30f;
         const float ThrustFuelPerSecond = 35f;
         const float FuelRegenPerSecond = 28f;
@@ -57,9 +68,9 @@ namespace IronRequiem
             var go = new GameObject("Player Mech");
             go.transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
             var cc = go.AddComponent<CharacterController>();
-            cc.height = 5.6f;
-            cc.radius = 1.5f;
-            cc.center = new Vector3(0f, 2.8f, 0f);
+            cc.height = 5.2f;
+            cc.radius = 2.4f;
+            cc.center = new Vector3(0f, 2.6f, 0f);
             cc.stepOffset = 0.8f;
             var mech = go.AddComponent<PlayerMech>();
             mech.Init(pilot, rig, mission, yaw);
@@ -76,17 +87,17 @@ namespace IronRequiem
             Fuel = stats.BoostFuel;
             heading = yaw;
 
-            body = MechRig.Build(transform, Mathf.Clamp01(pilot.Humanity / 100f), Tuning.StandHeight);
-            gait = new MechGait(transform.position, transform.rotation);
-            gait.Footfall += OnFootfall;
+            body = Unit06Rig.Build(transform, Mathf.Clamp01(pilot.Humanity / 100f));
+            gunRest = body.Gun.localPosition;
+            feet = new QuadFeet();
+            feet.Footfall += OnFootfall;
+            feet.Snap(transform, 0f);
 
-            hipSpring = new SecondOrder(Tuning.HipFrequency, Tuning.HipDamping, 0f, Tuning.StandHeight);
-            swaySpring = new SecondOrder(1.8f, 0.6f, 0f, 0f);
+            rideSpring = new SecondOrder(Tuning.RideFrequency, Tuning.RideDamping, 0f, L.RideWheel);
             leanSpring = new SecondOrder3(Tuning.LeanFrequency, Tuning.LeanDamping, 0f, Vector3.zero);
-            torsoSpring = new SecondOrder(Tuning.TorsoFrequency, Tuning.TorsoDamping, 0f, 0f);
-            headYawSpring = new SecondOrder(3.5f, 0.7f, 0f, 0f);
-            armPitchSpring = new SecondOrder(Tuning.ArmFrequency, Tuning.ArmDamping, 0f, 0f);
-            for (int i = 0; i < 2; i++) recoil[i] = new SecondOrder(5f, 0.45f, 0f, 0f);
+            turretSpring = new SecondOrder(Tuning.TurretFrequency, Tuning.TurretDamping, 0f, 0f);
+            gunSpring = new SecondOrder(Tuning.GunFrequency, Tuning.GunDamping, 0f, 0f);
+            steerSpring = new SecondOrder(3f, 0.7f, 0f, 0f);
 
             // Spawned in the air (the finale's carrier drop), it notices within a few frames and falls.
             state = MoveState.Ground;
@@ -101,16 +112,18 @@ namespace IronRequiem
             MechInput.Poll();
 
             Vector2 input = Vector2.zero;
-            bool boostPressed = false;
+            bool boostPressed = false, modePressed = false;
             if (!ControlsLocked)
             {
                 rig.Look(MechInput.LookDegrees);
                 input = MechInput.Move;
                 boostPressed = MechInput.Boost;
+                modePressed = MechInput.ChangeMode;
             }
             var camYaw = rig.YawRotation;
             var wishDir = camYaw * new Vector3(input.x, 0f, input.y);
 
+            UpdateMode(dt, modePressed);
             UpdateState(dt, wishDir, camYaw, boostPressed);
             UpdateVelocity(dt, wishDir, boostPressed);
 
@@ -119,11 +132,36 @@ namespace IronRequiem
             if (state == MoveState.Air && cc.isGrounded && stateTime > 0.1f) Land(fallSpeed);
             if (state != MoveState.Air && cc.isGrounded && velocity.y < 0f) velocity.y = -2f;
 
-            UpdateHeading(dt, wishDir);
             Pose(dt);
             if (!ControlsLocked) HandleFire(dt);
-            else SpinBarrels(dt, false);
         }
+
+        // ------------------------------------------------------------------ mode
+
+        void UpdateMode(float dt, bool modePressed)
+        {
+            bool edge = modePressed && !modeLatched;
+            modeLatched = modePressed;
+            if (edge && state == MoveState.Ground)
+            {
+                modeTarget = 1 - modeTarget;
+                rig.Shake(0.12f);
+            }
+            float before = modeT;
+            modeT = Mathf.MoveTowards(modeT, modeTarget, dt / Mathf.Max(0.1f, Tuning.TransformTime));
+            if (modeT != before && (modeT == 0f || modeT == 1f))
+            {
+                // Locked: a heavy clunk as the shells seat.
+                rideSpring.Velocity -= 1.5f;
+                rig.Shake(0.22f);
+                rig.Impulse(Vector3.down * 2.5f);
+                for (int i = 0; i < 4; i++) FxBurst.Dust(feet.Feet[i].Position, 1.2f, DustColor, 0.5f);
+                if (modeT == 1f) feet.Snap(transform, 1f);
+                cc.stepOffset = modeT == 1f ? 1.4f : 0.8f;
+            }
+        }
+
+        static float Ease(float t) => t * t * (3f - 2f * t);
 
         // ------------------------------------------------------------------ movement
 
@@ -140,11 +178,10 @@ namespace IronRequiem
                     groundLostTime = cc.isGrounded ? 0f : groundLostTime + dt;
                     if (groundLostTime > 0.15f)
                     {
-                        // Walked off a ledge.
                         SetState(MoveState.Air);
                         boostHoldTime = 1f;
                     }
-                    else if (boostEdge && Fuel >= JumpFuelCost * 0.5f)
+                    else if (boostEdge && !Transforming && Fuel >= JumpFuelCost * 0.5f)
                     {
                         Fuel = Mathf.Max(0f, Fuel - JumpFuelCost);
                         SetState(MoveState.WindUp);
@@ -165,29 +202,31 @@ namespace IronRequiem
 
         void Launch(Vector3 wishDir, Quaternion camYaw)
         {
-            var dir = wishDir.sqrMagnitude > 0.01f ? wishDir.normalized : camYaw * Vector3.forward;
-            velocity = dir * stats.Speed * Tuning.BoostSpeedMultiplier;
+            var dir = wishDir.sqrMagnitude > 0.01f ? wishDir.normalized : transform.forward;
+            var planar = new Vector3(velocity.x, 0f, velocity.z);
+            var boost = dir * stats.Speed * Tuning.BoostSpeedMultiplier;
+            velocity = planar.sqrMagnitude > boost.sqrMagnitude ? planar : boost;
             velocity.y = Tuning.JumpVelocity;
             boostHoldTime = 0f;
             thrust = 1.4f;
-            hipSpring.Velocity += 3f;
+            rideSpring.Velocity += 3f;
             rig.Shake(0.35f);
             rig.Impulse(Vector3.down * 3f);
             rig.KickFov(8f);
-            foreach (var f in gait.Feet) FxBurst.Dust(f.Position, 2.4f, DustColor, 0.6f);
+            foreach (var f in feet.Feet) FxBurst.Dust(f.Position, 2.4f, DustColor, 0.6f);
             SetState(MoveState.Air);
         }
 
         void Land(float fallSpeed)
         {
             float k = Mathf.Clamp01((fallSpeed - 4f) / 22f);
-            hipSpring.Velocity -= Tuning.LandingCrouchPerSpeed * Mathf.Min(fallSpeed, 30f);
-            leanSpring.AddVelocity(new Vector3(20f + 40f * k, 0f, 0f));
+            rideSpring.Velocity -= Tuning.LandingCrouchPerSpeed * Mathf.Min(fallSpeed, 30f);
+            leanSpring.AddVelocity(new Vector3(15f + 30f * k, 0f, 0f));
             recovery = Tuning.LandingRecovery * (0.6f + k);
             rig.Shake(0.25f + 0.7f * k);
             rig.Impulse(Vector3.down * (3f + 8f * k));
-            gait.Land(transform.position, transform.rotation);
-            foreach (var f in gait.Feet) FxBurst.Dust(f.Position, 2f + 3f * k, DustColor, 0.6f + 0.3f * k);
+            feet.Snap(transform, Ease(modeT));
+            foreach (var f in feet.Feet) FxBurst.Dust(f.Position, 2f + 3f * k, DustColor, 0.6f + 0.3f * k);
             SetState(MoveState.Ground);
         }
 
@@ -196,31 +235,30 @@ namespace IronRequiem
             var planar = new Vector3(velocity.x, 0f, velocity.z);
             var before = planar;
             bool boosting = false;
+            float e = Ease(modeT);
+            bool wheelPhysics = e < 0.5f;
+            float top = stats.Speed * (wheelPhysics ? Tuning.WheelSpeed : Tuning.WalkSpeed);
+            if (Transforming) top *= Tuning.TransformSpeed;
 
             switch (state)
             {
                 case MoveState.Ground:
-                {
-                    float surge = 1f + Tuning.StrideSurge * gait.Surge;
-                    var target = wishDir * stats.Speed * DirectionalSpeed(wishDir) * surge;
-                    bool speedingUp = target.sqrMagnitude > planar.sqrMagnitude && Vector3.Dot(target, planar) >= 0f;
-                    float accel = speedingUp ? Tuning.Acceleration : Tuning.Braking;
-                    if (recovery > 0f) accel *= 0.25f;
-                    planar = Vector3.MoveTowards(planar, target, accel * dt);
+                    planar = wheelPhysics ? DriveWheels(dt, wishDir, planar, top) : DriveLegs(dt, wishDir, planar, top);
                     Fuel = Mathf.Min(MaxFuel, Fuel + FuelRegenPerSecond * dt);
                     velocity.y += Tuning.Gravity * dt;
                     break;
-                }
+
                 case MoveState.WindUp:
-                    planar = Vector3.MoveTowards(planar, Vector3.zero, Tuning.Braking * dt);
+                    planar = Vector3.MoveTowards(planar, planar * 0.6f, Tuning.WheelBraking * dt);
                     velocity.y = -2f;
+                    TurnToward(dt, heading, 0f);
                     break;
 
                 case MoveState.Air:
                 {
                     // Weak air control; holding boost burns fuel to glide further.
-                    var airTarget = wishDir * stats.Speed * Tuning.BoostSpeedMultiplier;
-                    planar = Vector3.MoveTowards(planar, airTarget, Tuning.AirControl * dt);
+                    var airTarget = wishDir * Mathf.Max(top, stats.Speed * Tuning.BoostSpeedMultiplier);
+                    if (wishDir.sqrMagnitude > 0.01f) planar = Vector3.MoveTowards(planar, airTarget, Tuning.AirControl * dt);
                     boostHoldTime += dt;
                     if (boostPressed && Fuel > 0f && boostHoldTime > 0.15f)
                     {
@@ -229,6 +267,7 @@ namespace IronRequiem
                         boosting = true;
                     }
                     velocity.y += Tuning.Gravity * dt;
+                    TurnToward(dt, heading, 0f);
                     break;
                 }
             }
@@ -236,20 +275,19 @@ namespace IronRequiem
             velocity.x = planar.x;
             velocity.z = planar.z;
 
-            // Inertia lean: any change of speed tips the frame toward its direction of travel
-            // (driving forward when speeding up, nose-diving when braking), and the lean spring
-            // rocks back past upright before it settles when the mech stops.
-            float accelMag = ((planar - before) / dt).magnitude;
-            var travel = planar.sqrMagnitude > 0.01f ? planar.normalized : before.sqrMagnitude > 0.01f ? before.normalized : Vector3.zero;
-            var lean = Quaternion.Inverse(transform.rotation) * travel * (accelMag * Tuning.LeanPerAccel);
-            float speed01 = planar.magnitude / ReferenceSpeed;
-            lean += Quaternion.Inverse(transform.rotation) * travel * (Tuning.SpeedLean * speed01);
+            // Inertia lean: speeding up squats the back, braking dips the nose; a turn rolls the
+            // hull outward on its suspension. The springs rock past level before they settle.
+            var accel = (planar - before) / dt;
+            var local = Quaternion.Inverse(transform.rotation) * accel;
+            float speed = planar.magnitude;
             float pitch = state == MoveState.Air
-                ? Mathf.Clamp(-velocity.y * 0.5f, -8f, 8f)
-                : Mathf.Clamp(lean.z, -12f, 12f);
-            float roll = Mathf.Clamp(-lean.x, -10f, 10f);
+                ? Mathf.Clamp(-velocity.y * 0.4f, -8f, 8f)
+                : Mathf.Clamp(-local.z * Tuning.LeanPerAccel, -8f, 8f);
+            float roll = Mathf.Clamp(local.x * Tuning.LeanPerAccel * 0.6f, -6f, 6f);
+            if (wheelPhysics && state == MoveState.Ground)
+                roll += Mathf.Clamp(headingVel / Mathf.Max(1f, Tuning.WheelTurnSlow), -1f, 1f) * Tuning.TurnRoll * Mathf.Clamp01(speed / Mathf.Max(1f, top));
             leanSpring.SetParams(Tuning.LeanFrequency, Tuning.LeanDamping, 0f);
-            leanSpring.Update(dt, new Vector3(pitch, 0f, roll));
+            leanSpring.Update(dt, new Vector3(pitch, 0f, roll) * (1f - 0.5f * e));
 
             // Thruster flame.
             float thrustTarget = 0f;
@@ -259,54 +297,59 @@ namespace IronRequiem
             body.SetThrust(thrust);
         }
 
-        /// <summary>Full speed forward, slower strafing, slowest backing up.</summary>
-        float DirectionalSpeed(Vector3 wishDir)
+        /// <summary>Car-like: the hull turns toward the stick and drives along its nose; sideways slip bleeds off.</summary>
+        Vector3 DriveWheels(float dt, Vector3 wishDir, Vector3 planar, float top)
         {
-            if (wishDir.sqrMagnitude < 0.01f) return 1f;
-            float off = Mathf.Abs(Mathf.DeltaAngle(rig.Yaw, Mathf.Atan2(wishDir.x, wishDir.z) * Mathf.Rad2Deg));
-            return off < 90f
-                ? Mathf.Lerp(1f, Tuning.StrafeSpeed, Mathf.InverseLerp(45f, 90f, off))
-                : Mathf.Lerp(Tuning.StrafeSpeed, Tuning.BackwardSpeed, Mathf.InverseLerp(90f, 150f, off));
+            var fwd = transform.forward;
+            float vf = Vector3.Dot(planar, fwd);
+            var side = planar - fwd * vf;
+            float target = 0f;
+            float speed01 = Mathf.Clamp01(Mathf.Abs(vf) / Mathf.Max(1f, top));
+
+            if (wishDir.sqrMagnitude > 0.01f)
+            {
+                float wishYaw = Mathf.Atan2(wishDir.x, wishDir.z) * Mathf.Rad2Deg;
+                float diff = Mathf.DeltaAngle(heading, wishYaw);
+                // Pull back on the stick to reverse instead of turning round.
+                reversing = reversing ? Mathf.Abs(diff) > 100f : Mathf.Abs(diff) > 130f;
+                if (reversing) diff = Mathf.DeltaAngle(0f, diff + 180f);
+                float rate = Mathf.Lerp(Tuning.WheelTurnSlow, Tuning.WheelTurnFast, speed01);
+                TurnToward(dt, heading + diff, rate);
+                // Ease off in tight turns.
+                float align = Mathf.Lerp(0.35f, 1f, Mathf.Clamp01(Mathf.Cos(diff * Mathf.Deg2Rad)));
+                target = wishDir.magnitude * top * align * (reversing ? -Tuning.ReverseSpeed : 1f);
+            }
+            else TurnToward(dt, heading, 0f);
+
+            bool speedingUp = Mathf.Abs(target) > Mathf.Abs(vf) && target * vf >= 0f;
+            float accel = speedingUp ? Tuning.WheelAcceleration : Tuning.WheelBraking;
+            if (recovery > 0f) accel *= 0.25f;
+            vf = Mathf.MoveTowards(vf, target, accel * dt);
+            side *= Mathf.Exp(-Tuning.Grip * dt);
+            fwd = transform.forward;
+            return fwd * vf + side;
         }
 
-        /// <summary>
-        /// The legs turn toward the direction of travel at a limited, accelerating rate, but never
-        /// more than MaxLegTwist from the aim: strafing crabs sideways, backing up walks backward.
-        /// </summary>
-        void UpdateHeading(float dt, Vector3 wishDir)
+        /// <summary>Legs go any way the stick says; the hull swings round to face the aim.</summary>
+        Vector3 DriveLegs(float dt, Vector3 wishDir, Vector3 planar, float top)
         {
-            float aimYaw = rig.Yaw;
-            float target = heading;
-            var planar = new Vector3(velocity.x, 0f, velocity.z);
-            var dir = wishDir.sqrMagnitude > 0.01f ? wishDir : planar.sqrMagnitude > 1f ? planar : Vector3.zero;
+            reversing = false;
+            var target = wishDir * top;
+            bool speedingUp = target.sqrMagnitude > planar.sqrMagnitude && Vector3.Dot(target, planar) >= 0f;
+            float accel = speedingUp ? Tuning.WalkAcceleration : Tuning.WalkBraking;
+            if (recovery > 0f) accel *= 0.25f;
+            planar = Vector3.MoveTowards(planar, target, accel * dt);
+            float off = Mathf.DeltaAngle(heading, rig.Yaw);
+            bool moving = wishDir.sqrMagnitude > 0.01f;
+            TurnToward(dt, moving || Mathf.Abs(off) > 40f ? rig.Yaw : heading, Tuning.WalkTurnRate);
+            return planar;
+        }
 
-            if (dir != Vector3.zero)
-            {
-                float diff = Mathf.DeltaAngle(aimYaw, Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg);
-                if (walkingBackward ? Mathf.Abs(diff) > 95f : Mathf.Abs(diff) > 115f) walkingBackward = true;
-                else walkingBackward = false;
-                if (walkingBackward) diff = Mathf.DeltaAngle(0f, diff + 180f);
-                target = aimYaw + Mathf.Clamp(diff, -Tuning.MaxLegTwist, Tuning.MaxLegTwist);
-                turningInPlace = false;
-            }
-            else
-            {
-                float off = Mathf.DeltaAngle(heading, aimYaw);
-                if (Mathf.Abs(off) > Tuning.TurnInPlaceAngle) turningInPlace = true;
-                if (turningInPlace)
-                {
-                    target = aimYaw;
-                    if (Mathf.Abs(off) < 6f) turningInPlace = false;
-                }
-            }
-
-            float speed01 = Mathf.Clamp01(planar.magnitude / ReferenceSpeed);
-            float rate = Mathf.Lerp(Tuning.TurnRateSlow, Tuning.TurnRateFast, speed01);
-            if (dir == Vector3.zero) rate = Mathf.Min(rate, 100f); // turning in place is a stepping shuffle
-            if (state == MoveState.Air) rate *= 0.35f;
-            float err = Mathf.DeltaAngle(heading, target);
-            float desired = Mathf.Clamp(err * 5f, -rate, rate);
-            headingVel = Mathf.MoveTowards(headingVel, desired, Tuning.TurnAcceleration * dt);
+        void TurnToward(float dt, float targetYaw, float rate)
+        {
+            float err = Mathf.DeltaAngle(heading, targetYaw);
+            float desired = Mathf.Clamp(err * 4f, -rate, rate);
+            headingVel = Mathf.MoveTowards(headingVel, desired, 400f * dt);
             heading = Mathf.Repeat(heading + headingVel * dt, 360f);
             transform.rotation = Quaternion.Euler(0f, heading, 0f);
         }
@@ -315,127 +358,136 @@ namespace IronRequiem
 
         void Pose(float dt)
         {
-            var headingRot = transform.rotation;
+            float e = Ease(modeT);
+            var level = transform.rotation;
             var actual = cc.velocity;
             actual.y = 0f;
-            float speed01 = actual.magnitude / ReferenceSpeed;
+            float walkTop = stats.Speed * Tuning.WalkSpeed;
 
             if (dt > 0f)
             {
-                if (state == MoveState.Air)
-                    gait.UpdateAir(dt, body.Hips[0].position, body.Hips[1].position, headingRot);
-                else
-                    // Use the real velocity so the feet don't moonwalk against walls.
-                    gait.UpdateGrounded(dt, transform.position, headingRot, actual, speed01, Tuning);
+                if (state == MoveState.Air) feet.UpdateAir(transform, e, -0.4f); // legs tucked up a little
+                else if (modeT >= 1f) feet.UpdateWalking(dt, transform, actual, Mathf.Clamp01(actual.magnitude / Mathf.Max(1f, walkTop)), Tuning);
+                else feet.UpdateRolling(transform, e);
             }
 
-            // Hips: stance height, minus crouches, plus the stride bob, on a bouncy spring.
-            float bob = 0f, sway = 0f;
-            foreach (var f in gait.Feet)
+            // Hull: ride height over the feet, suspension spring, terrain tilt, inertia lean, stride bob.
+            float avgY = 0f, front = 0f, rear = 0f, left = 0f, right = 0f, bob = 0f;
+            for (int i = 0; i < 4; i++)
             {
-                bob += f.Lift;
-                sway -= f.Side * f.Lift; // shift over the planted foot
+                var f = feet.Feet[i];
+                float y = (f.Stepping ? f.From.y : f.Position.y) - transform.position.y;
+                avgY += y * 0.25f;
+                if (L.SideZ(i) > 0f) front += y * 0.5f; else rear += y * 0.5f;
+                if (L.SideX(i) > 0f) right += y * 0.5f; else left += y * 0.5f;
+                bob += f.Lift * 0.25f;
             }
-            float walk = Mathf.Clamp01(speed01 * 1.5f);
-            float crouch = 0.15f * Mathf.Clamp01(speed01);
+            float crouch = 0f;
             if (state == MoveState.WindUp)
             {
-                float t = Mathf.Clamp01(stateTime / Mathf.Max(0.01f, Tuning.WindUpTime));
-                crouch += Tuning.WindUpCrouch * t * t * (3f - 2f * t);
+                float w = Mathf.Clamp01(stateTime / Mathf.Max(0.01f, Tuning.WindUpTime));
+                crouch = Tuning.WindUpCrouch * Ease(w);
             }
-            float groundOffset = 0f;
-            if (state != MoveState.Air)
-            {
-                float feetY = (gait.Feet[0].Plant.y + gait.Feet[1].Plant.y) * 0.5f;
-                groundOffset = Mathf.Clamp(feetY - transform.position.y, -1f, 0.6f);
-            }
-            float hipTarget = Tuning.StandHeight - crouch + bob * Tuning.StrideBob * walk + groundOffset;
+            float ride = Mathf.Lerp(L.RideWheel, L.RideWalk, e);
+            float rideTarget = ride + (state == MoveState.Air ? 0f : Mathf.Clamp(avgY, -1.5f, 1.5f)) - crouch - bob * Tuning.StrideBob * 2f;
+            rideSpring.SetParams(Tuning.RideFrequency, Tuning.RideDamping, 0f);
+            float rideY = dt > 0f ? rideSpring.Update(dt, rideTarget) : rideSpring.Value;
 
-            hipSpring.SetParams(Tuning.HipFrequency, Tuning.HipDamping, 0f);
-            float hipY = dt > 0f ? hipSpring.Update(dt, hipTarget) : hipSpring.Value;
-            float swayX = dt > 0f ? swaySpring.Update(dt, sway * Tuning.StrideSway * walk) : 0f;
+            float terrainPitch = Mathf.Atan2(rear - front, 2f * L.HipZ + 1.5f) * Mathf.Rad2Deg;
+            float terrainRoll = Mathf.Atan2(right - left, 2f * L.HipX + 3f) * Mathf.Rad2Deg;
             var lean = leanSpring.Value;
-            body.Pelvis.localPosition = new Vector3(swayX, hipY, 0f);
-            body.Pelvis.localRotation = Quaternion.Euler(lean.x * 0.5f, 0f, lean.z * 0.5f - swayX * 15f);
+            body.Chassis.localPosition = new Vector3(0f, rideY, 0f);
+            body.Chassis.localRotation = Quaternion.Euler(Mathf.Clamp(terrainPitch, -15f, 15f) + lean.x, 0f, Mathf.Clamp(terrainRoll, -12f, 12f) + lean.z);
 
-            // Torso servo: traverses at a fixed top speed, then settles with a little overshoot.
-            float aimYaw = rig.Yaw;
-            float desiredTwist = Mathf.Clamp(Mathf.DeltaAngle(heading, aimYaw), -115f, 115f);
-            torsoServo = Mathf.MoveTowards(torsoServo, desiredTwist, Tuning.TorsoTraverse * dt);
-            torsoSpring.SetParams(Tuning.TorsoFrequency, Tuning.TorsoDamping, 0f);
-            float twist = dt > 0f ? torsoSpring.Update(dt, torsoServo) : torsoSpring.Value;
-            body.Waist.localRotation = Quaternion.Euler(lean.x * 0.5f, twist, lean.z * 0.5f);
+            // Wheels steer with the turn (rear wheels counter-steer a little) and roll with the ground speed.
+            float turn01 = Mathf.Clamp(headingVel / Mathf.Max(1f, Tuning.WheelTurnSlow), -1f, 1f);
+            steer = dt > 0f ? steerSpring.Update(dt, turn01 * Tuning.SteerAngle * (reversing ? -1f : 1f)) : 0f;
+            float vf = Vector3.Dot(actual, transform.forward);
+            if (modeT < 1f && state != MoveState.Air) wheelSpin = Mathf.Repeat(wheelSpin + vf / L.WheelRadius * Mathf.Rad2Deg * dt * (1f - e), 360f);
 
-            // Arms pitch toward the aim point; the head tracks faster than the torso.
-            var shoulderHeight = body.Shoulders[1].position;
-            var toAim = rig.AimPoint - shoulderHeight;
+            // Legs: IK to each foot; the shins telescope out for walking.
+            float shinLen = Mathf.Lerp(L.ShinWheel, L.ShinWalk, e);
+            float footH = Mathf.Lerp(L.WheelRadius, L.FootHeightWalk, e);
+            for (int i = 0; i < 4; i++)
+            {
+                var f = feet.Feet[i];
+                var ankle = f.Position + Vector3.up * footH - level * new Vector3(L.SideX(i) * L.WheelOutset, 0f, 0f);
+                body.SolveLeg(i, ankle, shinLen);
+                float s = (1f - e) * steer * (L.SideZ(i) > 0f ? 1f : -0.5f);
+                body.PlaceWheel(i, level, s, wheelSpin);
+                body.PlaceShells(i, modeT);
+            }
+
+            // Turret: traverses at a fixed top speed toward the aim, then settles with a little overshoot.
+            float desired = Mathf.DeltaAngle(heading + lean.y, rig.Yaw);
+            turretServo += Mathf.Clamp(Mathf.DeltaAngle(turretServo, desired), -Tuning.TurretTraverse * dt, Tuning.TurretTraverse * dt);
+            turretSpring.SetParams(Tuning.TurretFrequency, Tuning.TurretDamping, 0f);
+            float turretYaw = dt > 0f ? turretSpring.Update(dt, turretSpring.Value + Mathf.DeltaAngle(turretSpring.Value, turretServo)) : turretServo;
+
+            var toAim = rig.AimPoint - body.Gun.position;
             float aimPitch = -Mathf.Atan2(toAim.y, new Vector2(toAim.x, toAim.z).magnitude) * Mathf.Rad2Deg;
-            armPitchSpring.SetParams(Tuning.ArmFrequency, Tuning.ArmDamping, 0f);
-            float armPitch = dt > 0f ? armPitchSpring.Update(dt, Mathf.Clamp(aimPitch, -35f, 40f) - lean.x) : 0f;
-            float headYaw = dt > 0f ? headYawSpring.Update(dt, Mathf.Clamp(Mathf.DeltaAngle(heading + twist, aimYaw), -30f, 30f)) : 0f;
-            body.Head.localRotation = Quaternion.Euler(Mathf.Clamp(aimPitch, -20f, 20f) * 0.6f, headYaw, 0f);
-            for (int i = 0; i < 2; i++)
-            {
-                body.Shoulders[i].localRotation = Quaternion.Euler(armPitch, 0f, 0f);
-                float kick = dt > 0f ? recoil[i].Update(dt, 0f) : 0f;
-                body.Forearms[i].localPosition = new Vector3(0f, 0f, -kick);
-            }
+            gunSpring.SetParams(Tuning.GunFrequency, Tuning.GunDamping, 0f);
+            float gunPitch = dt > 0f ? gunSpring.Update(dt, Mathf.Clamp(aimPitch - body.Chassis.localEulerAngles.x.Wrap180(), -35f, 12f)) : 0f;
+            body.SetTurret(turretYaw, gunPitch);
+            gunKick = Mathf.MoveTowards(gunKick, 0f, 2.5f * dt);
+            body.Gun.localPosition = gunRest - new Vector3(0f, 0f, gunKick);
 
-            // Legs: IK from each hip to its foot, knees bending forward.
-            var pole = headingRot * Vector3.forward;
-            for (int i = 0; i < 2; i++)
-            {
-                var f = gait.Feet[i];
-                var ankle = f.Position + f.Rotation * Vector3.up * MechRig.AnkleHeight;
-                body.SolveLeg(i, ankle, f.Rotation, pole);
-            }
+            float podYaw = Mathf.Clamp(Mathf.DeltaAngle(heading, rig.Yaw), -25f, 25f);
+            foreach (var pod in body.Pods) pod.localRotation = Quaternion.Euler(gunPitch * 0.8f, podYaw, 0f);
         }
 
-        void OnFootfall(MechFoot f, float strength)
+        void OnFootfall(int leg, float strength)
         {
-            hipSpring.Velocity -= Tuning.FootfallDip * strength;
-            rig.Impulse(Vector3.down * Tuning.FootfallCameraKick * strength);
-            rig.Shake(Tuning.FootfallShake * strength);
-            FxBurst.Dust(f.Plant + f.PlantRot * new Vector3(0f, 0.1f, 0.3f), 0.8f + 1.4f * strength, DustColor, 0.5f);
+            rideSpring.Velocity -= 0.6f * strength;
+            rig.Impulse(Vector3.down * 1.2f * strength);
+            rig.Shake(0.05f * strength);
+            FxBurst.Dust(feet.Feet[leg].Plant + Vector3.up * 0.1f, 0.8f + 1.2f * strength, DustColor, 0.5f);
         }
 
         // ------------------------------------------------------------------ weapons
 
         void HandleFire(float dt)
         {
-            bool fire = MechInput.Fire;
-            SpinBarrels(dt, fire);
             fireCooldown -= dt;
-            if (!fire || fireCooldown > 0f) return;
-            fireCooldown = 1f / stats.FireRate;
-            leftArmNext = !leftArmNext;
-            int arm = leftArmNext ? 0 : 1;
-            var muzzle = body.Muzzles[arm];
-            var target = mission.AimAssist(rig.transform.position, rig.transform.forward, rig.AimPoint);
-            var dir = (target - muzzle.position).normalized;
-            dir += UnityEngine.Random.insideUnitSphere * 0.015f;
-            Projectile.Fire(muzzle.position, dir, 70f, stats.Damage, Team.Player, new Color(1f, 0.8f, 0.35f), 0.35f);
-            FxBurst.Spawn(muzzle.position, 0.9f, new Color(1f, 0.7f, 0.3f), 0.08f);
-            recoil[arm].Velocity += 5f;
-            rig.Shake(0.06f);
-        }
+            if (!MechInput.Fire || fireCooldown > 0f) return;
+            // The turret must have come round before it can fire.
+            float aimErr = Mathf.Abs(Mathf.DeltaAngle(heading + body.Turret.localEulerAngles.y, rig.Yaw));
+            if (aimErr > 30f) return;
 
-        void SpinBarrels(float dt, bool firing)
-        {
-            barrelSpeed = Mathf.MoveTowards(barrelSpeed, firing ? 1400f : 0f, (firing ? 3000f : 900f) * dt);
-            if (body.Barrels != null) body.Barrels.Rotate(0f, 0f, barrelSpeed * dt, Space.Self);
+            fireCooldown = 1f / stats.FireRate;
+            float spread = Mathf.Lerp(Tuning.WheelSpread, Tuning.WalkSpread, Ease(modeT));
+            var target = mission.AimAssist(rig.transform.position, rig.transform.forward, rig.AimPoint);
+            shotCount++;
+
+            var muzzle = body.Muzzle;
+            var dir = (target - muzzle.position).normalized + UnityEngine.Random.insideUnitSphere * spread;
+            Projectile.Fire(muzzle.position, dir, 85f, stats.Damage, Team.Player, new Color(1f, 0.8f, 0.35f), 0.4f);
+            FxBurst.Spawn(muzzle.position, 1.1f, new Color(1f, 0.7f, 0.3f), 0.08f);
+            gunKick = 0.45f;
+            rig.Shake(0.07f);
+
+            // Every fourth shot the flank pods add a missile, left and right in turn.
+            if (shotCount % 4 == 0)
+            {
+                var pod = body.PodMuzzles[(shotCount / 4) % 2];
+                var mdir = (target - pod.position).normalized + UnityEngine.Random.insideUnitSphere * spread * 2f;
+                Projectile.Fire(pod.position, mdir, 55f, stats.Damage * 1.5f, Team.Player, new Color(1f, 0.45f, 0.15f), 0.6f);
+                FxBurst.Spawn(pod.position, 1.4f, new Color(1f, 0.5f, 0.2f), 0.12f);
+            }
         }
 
         public void TakeDamage(float amount, Vector3 point)
         {
             // No damage while scripted sequences run (carrier drop, reactor overload).
             if (!Alive || ControlsLocked) return;
+            float e = Ease(modeT);
+            amount *= Mathf.Lerp(1f, Tuning.WalkDamageTaken, e);
             Armor -= amount;
             DamageTaken += amount;
-            rig.Shake(0.35f);
-            // Hits rock the frame away from the impact.
+            rig.Shake(0.35f * (1f - 0.4f * e));
+            // Hits rock the hull away from the impact; planted legs take most of it.
             var away = Quaternion.Inverse(transform.rotation) * (transform.position - point);
-            leanSpring.AddVelocity(new Vector3(Mathf.Sign(away.z) * 25f, 0f, -Mathf.Sign(away.x) * 15f));
+            leanSpring.AddVelocity(new Vector3(Mathf.Sign(away.z) * 18f, 0f, -Mathf.Sign(away.x) * 12f) * (1f - 0.6f * e));
             GameManager.Instance.Atmos.Hurt(0.45f);
             if (Armor <= 0f)
             {
@@ -443,9 +495,14 @@ namespace IronRequiem
                 FxBurst.Spawn(transform.position + Vector3.up * 3f, 9f, new Color(1f, 0.5f, 0.2f), 0.8f);
                 rig.Shake(1.2f);
                 body.SetThrust(0f);
-                body.Waist.gameObject.SetActive(false);
+                body.Turret.gameObject.SetActive(false);
                 Died?.Invoke();
             }
         }
+    }
+
+    static class AngleExt
+    {
+        public static float Wrap180(this float a) => Mathf.DeltaAngle(0f, a);
     }
 }
