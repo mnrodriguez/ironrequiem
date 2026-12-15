@@ -381,6 +381,76 @@ def text(name, body, size, loc, rot, mat, parent, align='CENTER'):
     o.parent = parent; o.location = loc; o.rotation_euler = rot
     return o
 
+# ---------------------------------------------------------------- organic armour shells
+def _shell(bm, outer, inner):
+    """Closed shell from two matching grids (outer / inner surface) of points."""
+    nu, nv = len(outer), len(outer[0])
+    vo = [[bm.verts.new(p) for p in row] for row in outer]
+    vi = [[bm.verts.new(p) for p in row] for row in inner]
+    for i in range(nu - 1):
+        for j in range(nv - 1):
+            bm.faces.new((vo[i][j], vo[i + 1][j], vo[i + 1][j + 1], vo[i][j + 1]))
+            bm.faces.new((vi[i][j + 1], vi[i + 1][j + 1], vi[i + 1][j], vi[i][j]))
+    rim = ([(i, 0) for i in range(nu)] + [(nu - 1, j) for j in range(1, nv)] +
+           [(i, nv - 1) for i in range(nu - 2, -1, -1)] + [(0, j) for j in range(nv - 2, 0, -1)])
+    for (a, b), (c, d) in zip(rim, rim[1:] + rim[:1]):
+        bm.faces.new((vo[a][b], vo[c][d], vi[c][d], vi[a][b]))
+    for f in bm.faces:
+        f.smooth = True
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+def _rivets(name, parent, pts, r=0.022):
+    bm = bmesh.new()
+    for p in pts:
+        res = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=r)
+        bmesh.ops.transform(bm, matrix=Matrix.Translation(p), verts=res['verts'])
+    for f in bm.faces: f.smooth = True
+    return make_obj(name, bm, M['rivet'], parent)
+
+def petal_shell(name, parent, radius, span, width, mat, thick=0.06, crown=0.07, lip=0.022,
+                roll=0.05, taper=0.16, nu=14, nv=12):
+    """Curved armour shell wrapped around the X axis, centred on the top (angle 0).
+    Crowned across its width, edges rolled inwards, a raised lip on the front edge."""
+    def surf(phi, xn, outer):
+        fn = 2 * phi / span                                     # -1 rear edge .. +1 front edge
+        x = xn * width / 2 * (1 - taper * fn * fn)
+        r = radius + crown * (1 - xn * xn) - roll * xn ** 8
+        if outer:
+            r += lip * math.exp(-((fn - 0.92) / 0.09) ** 2) + thick / 2
+        else:
+            r -= thick / 2
+        return Vector((x, -r * math.sin(phi), r * math.cos(phi)))
+    grid = lambda outer: [[surf(-span / 2 + span * i / (nu - 1), -1 + 2 * j / (nv - 1), outer)
+                           for j in range(nv)] for i in range(nu)]
+    bm = bmesh.new(); _shell(bm, grid(True), grid(False))
+    o = make_obj(name, bm, mat, parent, bevel=0.012, segs=2)
+    pts = [surf(span / 2 * 0.62, xn, True) for xn in (-0.7, -0.35, 0.0, 0.35, 0.7)]
+    pts += [surf(span / 2 * f, xn, True) for xn in (-0.86, 0.86) for f in (-0.6, 0.0)]
+    _rivets(name + ' rivets', o, pts)
+    return o
+
+def dome_scale(name, parent, side, hy, hz, base, loc, rot, mat, dome=0.06, thick=0.05,
+               roundness=0.5, curl=0.03, n=12):
+    """Rounded-rectangle armour scale bulging outwards along +/-X (side = +1/-1)."""
+    def surf(u, v, outer):
+        dy, dz = u * math.sqrt(max(0, 1 - v * v / 2)), v * math.sqrt(max(0, 1 - u * u / 2))
+        py, pz = u + (dy - u) * roundness, v + (dz - v) * roundness
+        h = dome * max(0.0, 1 - (py * py + pz * pz) / 1.6) - curl * max(abs(u), abs(v)) ** 8
+        x = base + h + (thick / 2 if outer else -thick / 2)
+        return Vector((side * x, py * hy, pz * hz))
+    grid = lambda outer: [[surf(-1 + 2 * i / (n - 1), -1 + 2 * j / (n - 1), outer)
+                           for j in range(n)] for i in range(n)]
+    bm = bmesh.new(); _shell(bm, grid(True), grid(False))
+    o = make_obj(name, bm, mat, parent, bevel=0.012, segs=2)
+    o.rotation_euler = rot; o.location = loc
+    # make the scale rotate about its own centre, not the carrier origin
+    c = Vector((side * base, 0, 0))
+    o.data.transform(Matrix.Translation(-c)); o.location = Vector(loc) + Euler(rot).to_matrix() @ c
+    pts = [surf(u * 0.8, v * 0.78, True) - c for u, v in
+           [(-1, -1), (-0.33, -1), (0.33, -1), (1, -1), (-1, 1), (-0.33, 1), (0.33, 1), (1, 1), (-1, 0), (1, 0)]]
+    _rivets(name + ' rivets', o, pts)
+    return o
+
 # ---------------------------------------------------------------- chassis / hull
 chassis = empty('CHASSIS | master', size=1.0)
 
@@ -657,27 +727,28 @@ def build_leg(tag, sx, sy):
     make_obj('WHEEL %s | segmented tread' % tag, bm, [M['tread'], M['steel']], wheel, bevel=0.02)
     wheel.driver_add('rotation_euler', 0).driver.expression = '-0.35*min(frame,24)'
 
-    # armour "boot": petals that slide around the wheel (pivot = wheel centre)
+    # armour "boot": curved, crowned shells shingled around the wheel (pivot = wheel centre)
     petals = []
-    walker_angles = [-118, -84, -50, -16, 18, 52, 86, 118]   # front is positive
-    wheel_angles = [-36, -26, -16, -6, 4, 14, 24, 34]
+    walker_angles = [-112, -75, -38, 0, 38, 75, 112]   # front is positive
+    wheel_angles = [-33, -22, -11, 0, 11, 22, 33]
     for j, (aw, ah) in enumerate(zip(walker_angles, wheel_angles)):
         piv = empty('FOOT %s | petal pivot %d' % (tag, j), foot, (0, 0, -ANKLE_TO_WHEEL), size=0.1)
-        rad = WHEEL_R + 0.11 + 0.03 * (j % 2)
-        box('FOOT %s | boot petal %d' % (tag, j), (1.08 - 0.05 * (j % 2), 0.56, 0.09), (0, 0, rad),
-            M['armor'] if j % 2 else M['armor2'], piv, bevel=0.025, rivets=True, spacing=0.14)
+        petal_shell('FOOT %s | boot shell %d' % (tag, j), piv,
+                    radius=WHEEL_R + 0.1 + 0.024 * j, span=R(46), width=1.14 - 0.03 * (j % 2),
+                    mat=M['armor'] if j % 2 else M['armor2'], lip=0.03 if j in (0, 6) else 0.022)
         petals.append((piv, R(aw), R(ah)))
-    # outer cheek armour: three overlapping scale plates per side, on a sliding carrier
+    # outer cheek armour: three overlapping domed scales per side, on a sliding carrier
     cheeks = []
     for s in (-1, 1):
         ch = empty('FOOT %s | cheek carrier %s' % (tag, 'in' if s * sx < 0 else 'out'), foot,
                    (0, 0, -ANKLE_TO_WHEEL + 0.2), size=0.15)
-        for k, (dz, ang, dy) in enumerate(((0.36, -14, -0.05), (0.0, 0, 0.08), (-0.34, 12, -0.02))):
-            pl = box('FOOT %s | cheek scale %d' % (tag, k), (0.08, 1.25 - 0.1 * abs(k - 1), 0.52),
-                     (s * (0.56 + 0.035 * (2 - k)), dy, dz), M['armor2'] if k % 2 else M['armor'], ch,
-                     rot=(R(ang), s * R(-6), 0), bevel=0.03, rivets=True,
-                     rivet_face=('+x' if s > 0 else '-x'), spacing=0.14)
-        box('FOOT %s | cheek lock pin' % tag, (0.05, 0.12, 0.12), (s * 0.66, -0.45, 0.36), M['orange'], ch,
+        for k, (dz, ang, dy, hy, hz) in enumerate(((0.34, -14, -0.05, 0.6, 0.3),
+                                                   (0.0, 0, 0.08, 0.68, 0.33),
+                                                   (-0.33, 12, -0.02, 0.56, 0.28))):
+            dome_scale('FOOT %s | cheek scale %d' % (tag, k), ch, s, hy, hz,
+                       base=0.56 + 0.04 * (2 - k), loc=(0, dy, dz), rot=(R(ang), s * R(-6), 0),
+                       mat=M['armor2'] if k % 2 else M['armor'])
+        box('FOOT %s | cheek lock pin' % tag, (0.05, 0.12, 0.12), (s * 0.72, -0.45, 0.36), M['orange'], ch,
             bevel=0.01)
         cheeks.append(ch)
     return dict(hip=hip, thigh=thigh, knee=knee, ankle=ankle, foot=foot, petals=petals, cheeks=cheeks,
