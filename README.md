@@ -27,7 +27,7 @@ If a package version in the manifest doesn't exist for your editor, Unity will s
 
 ## Testing
 
-- **In the editor:** WASD to move, hold the right mouse button to look, left mouse to fire, Space to boost. A gamepad also works.
+- **In the editor:** WASD to move, hold the right mouse button to look, left mouse to fire, Space to boost, Q to switch between wheels and walking. A gamepad also works.
 - **Touch in the editor:** open **Window → General → Device Simulator** and choose a phone.
 - **On a phone:** File → Build Profiles → Android → Build And Run, with the phone connected over USB and USB debugging on.
 - **Reset progress:** Iron Requiem → Clear Save Data.
@@ -40,12 +40,12 @@ If a package version in the manifest doesn't exist for your editor, Unity will s
 Assets/_Project/
   Scripts/Core      game loop, camera, atmosphere, combat helpers
   Scripts/Gameplay  player mech, enemies, mission controller
-  Scripts/Gameplay/Mech  mech rig (primitives + leg IK), procedural gait, tuning
+  Scripts/Gameplay/Mech  UNIT-06 rig (primitives + leg IK), feet, model attach, tuning
   Scripts/Input     touch / keyboard / gamepad input
   Scripts/UI        prototype HUD and menus (IMGUI)
   Scripts/Data      implants, missions, pilot save, story text
   Editor            one-click project setup
   Art Audio Materials Prefabs Scenes Settings Resources
 docs/GDD.md         game design document
-docs/MECH_DESIGN.md the HF-6 "DIRGE" mech design and movement feel
+docs/MECH_DESIGN.md the UNIT-06 wheel-walker design, modes and movement feel
 ```

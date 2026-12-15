@@ -7,15 +7,18 @@ using Debug = UnityEngine.Debug;
 namespace IronRequiem.EditorTools
 {
     /// <summary>
-    /// Runs Blender headless on ArtSource/Mech/build_dirge.py to (re)build the mech model into
-    /// Assets/_Project/Resources/Mech/DIRGE.fbx, with preview renders in ArtSource/Mech/previews.
+    /// Runs Blender headless on ArtSource/Mech/build_unit06.py to (re)build the UNIT-06 model into
+    /// Assets/_Project/Resources/Mech/UNIT06.fbx, with preview renders of wheel and walking mode
+    /// in ArtSource/Mech/previews.
     /// Blender must be installed; set its path in the menu if it isn't on the PATH.
     /// </summary>
     public static class MechModelBuilder
     {
         const string BlenderPathKey = "IronRequiem.BlenderPath";
-        const string Script = "ArtSource/Mech/build_dirge.py";
-        const string FbxPath = "Assets/_Project/Resources/Mech/DIRGE.fbx";
+        const string Script = "ArtSource/Mech/build_unit06.py";
+        const string FbxPath = "Assets/_Project/Resources/Mech/UNIT06.fbx";
+        // The earlier humanoid model, no longer used.
+        const string OldFbxPath = "Assets/_Project/Resources/Mech/DIRGE.fbx";
         const string PreviewDir = "ArtSource/Mech/previews";
 
         [MenuItem("Iron Requiem/Build Mech Model (Blender)")]
@@ -37,7 +40,7 @@ namespace IronRequiem.EditorTools
             string blender = EditorPrefs.GetString(BlenderPathKey, "blender");
             Directory.CreateDirectory(Path.Combine(projectRoot, Path.GetDirectoryName(FbxPath)));
             string args = $"-b -P \"{Script}\" -- --fbx \"{FbxPath}\"";
-            if (renders) args += $" --render \"{PreviewDir}\"";
+            if (renders) args += $" --render \"{PreviewDir}\" --modes 0,1";
 
             var psi = new ProcessStartInfo(blender, args)
             {
@@ -72,6 +75,7 @@ namespace IronRequiem.EditorTools
             {
                 EditorUtility.ClearProgressBar();
             }
+            if (File.Exists(Path.Combine(projectRoot, OldFbxPath))) AssetDatabase.DeleteAsset(OldFbxPath);
             AssetDatabase.ImportAsset(FbxPath, ImportAssetOptions.ForceUpdate);
             if (renders) EditorUtility.RevealInFinder(Path.Combine(projectRoot, PreviewDir));
         }

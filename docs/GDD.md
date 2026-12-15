@@ -67,11 +67,13 @@ Each mission increases enemy count, spawn rate, toughness and the share of walke
 
 ## The mech
 
-The HF-6 "DIRGE", a heavy humanoid walker. No free flight. Full design and movement feel: [MECH_DESIGN.md](MECH_DESIGN.md).
+The UNIT-06, a wheel-walker: an armoured hull on four legs that end in wheels. It drives fast in wheel mode and, at the press of MODE, closes armour shells over the wheels and walks on them. No free flight. Full design and movement feel: [MECH_DESIGN.md](MECH_DESIGN.md).
 
-- **Move:** walks with weight and procedural footsteps; the legs turn toward the direction of travel at a limited rate, and the torso twists toward the camera aim on a servo.
+- **Wheel mode:** fast and car-like. The hull steers toward the stick, the wheels steer and roll, the body rolls and squats on its suspension. Pull back to reverse.
+- **Walking mode:** slow, can strafe, steadier aim, takes 30% less damage. The feet plant and step in diagonal pairs.
+- **Changing mode:** about 1.3 s, on the move, as a staged sequence of telescoping shins and sliding armour.
 - **Boost jump:** a short crouch wind-up, then the back thrusters launch a long leap in the move direction. Holding Boost in the air burns fuel to glide further. Fuel regenerates on the ground.
-- **Arm weapons:** a rotary autocannon (right) and a twin cannon under a shield (left) alternate fire at the centre-screen aim point, with light aim assist on touch.
+- **Turret:** the cannon aims at the centre-screen aim point whatever the hull does and fires once the turret has come round; every fourth shot the flank pods add a missile. Light aim assist on touch.
 
 ## Enemies
 
@@ -91,6 +93,7 @@ A carrier drone flies the mech over the citadel and drops it inside the walls (c
 | Look / aim | Drag on the right side (also while holding Fire) | Right stick | Hold right mouse and move |
 | Fire | FIRE button | Right trigger | Left mouse |
 | Boost | BOOST button | South button / left trigger | Space |
+| Change mode (wheels / walking) | MODE button | North button | Q |
 
 ## Prototype scope (this build)
 

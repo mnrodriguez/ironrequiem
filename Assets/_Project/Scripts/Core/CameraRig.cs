@@ -15,8 +15,8 @@ namespace IronRequiem
         public Vector3 AimPoint { get; private set; }
 
         const float PivotHeight = 6.2f;
-        const float Distance = 12f;
-        static readonly Vector3 Shoulder = new Vector3(3f, 0f, 0f);
+        const float Distance = 14f;
+        static readonly Vector3 Shoulder = new Vector3(3.5f, 0f, 0f);
 
         Camera cam;
         float baseFov = -1f, fovKick, trauma, noiseSeed;

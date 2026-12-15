@@ -8,9 +8,9 @@ namespace IronRequiem
 {
     /// <summary>
     /// One place for all controls.
-    /// Touch: left side = floating move stick, right side = drag to look, FIRE and BOOST buttons.
-    /// Keyboard/mouse (editor): WASD move, hold right mouse to look, left mouse fire, Space boost.
-    /// Gamepad: left stick move, right stick look, right trigger fire, south button boost.
+    /// Touch: left side = floating move stick, right side = drag to look, FIRE, BOOST and MODE buttons.
+    /// Keyboard/mouse (editor): WASD move, hold right mouse to look, left mouse fire, Space boost, Q change mode.
+    /// Gamepad: left stick move, right stick look, right trigger fire, south button boost, north button change mode.
     /// Works with either the new Input System or the legacy Input Manager.
     /// </summary>
     public static class MechInput
@@ -33,11 +33,14 @@ namespace IronRequiem
         public static Vector2 LookDegrees { get; private set; }
         public static bool Fire { get; private set; }
         public static bool Boost { get; private set; }
+        /// <summary>Held to change between wheel and walking mode (the mech acts on the press).</summary>
+        public static bool ChangeMode { get; private set; }
         public static bool TouchMode { get; private set; }
         public static bool FireHeld => fireFinger >= 0;
         public static bool BoostHeld => boostFinger >= 0;
+        public static bool ModeHeld => modeFinger >= 0;
 
-        static int lookFinger = -1, fireFinger = -1, boostFinger = -1;
+        static int lookFinger = -1, fireFinger = -1, boostFinger = -1, modeFinger = -1;
         static Vector2 lookLast;
         static int polledFrame = -1;
         static readonly List<TouchPoint> touches = new List<TouchPoint>();
@@ -48,6 +51,8 @@ namespace IronRequiem
         public static float FireRadius => Screen.height * 0.12f;
         public static Vector2 BoostCenter => new Vector2(Screen.width - Screen.height * 0.45f, Screen.height * 0.13f);
         public static float BoostRadius => Screen.height * 0.085f;
+        public static Vector2 ModeCenter => new Vector2(Screen.width - Screen.height * 0.17f, Screen.height * 0.5f);
+        public static float ModeRadius => Screen.height * 0.075f;
 
         // Play mode starts without a domain reload, so clear input state from the last run.
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -61,10 +66,10 @@ namespace IronRequiem
 
         public static void Reset()
         {
-            MoveStick.Finger = lookFinger = fireFinger = boostFinger = -1;
+            MoveStick.Finger = lookFinger = fireFinger = boostFinger = modeFinger = -1;
             MoveStick.Value = Vector2.zero;
             Move = LookDegrees = Vector2.zero;
-            Fire = Boost = false;
+            Fire = Boost = ChangeMode = false;
         }
 
         public static void Poll()
@@ -73,7 +78,7 @@ namespace IronRequiem
             polledFrame = Time.frameCount;
 
             Vector2 move = Vector2.zero, look = Vector2.zero;
-            bool fire = false, boost = false;
+            bool fire = false, boost = false, mode = false;
 
             ReadTouches();
             if (touches.Count > 0 || Application.isMobilePlatform) TouchMode = true;
@@ -81,14 +86,16 @@ namespace IronRequiem
             move += MoveStick.Value;
             fire |= fireFinger >= 0;
             boost |= boostFinger >= 0;
+            mode |= modeFinger >= 0;
 
-            ReadKeyboardMouse(ref move, ref look, ref fire, ref boost);
-            ReadGamepad(ref move, ref look, ref fire, ref boost);
+            ReadKeyboardMouse(ref move, ref look, ref fire, ref boost, ref mode);
+            ReadGamepad(ref move, ref look, ref fire, ref boost, ref mode);
 
             Move = Vector2.ClampMagnitude(move, 1f);
             LookDegrees = look;
             Fire = fire;
             Boost = boost;
+            ChangeMode = mode;
         }
 
         static void ProcessTouches(ref Vector2 look)
@@ -100,6 +107,10 @@ namespace IronRequiem
                 if (boostFinger < 0 && Vector2.Distance(t.Pos, BoostCenter) < BoostRadius * 1.15f)
                 {
                     boostFinger = t.Id;
+                }
+                else if (modeFinger < 0 && Vector2.Distance(t.Pos, ModeCenter) < ModeRadius * 1.15f)
+                {
+                    modeFinger = t.Id;
                 }
                 else if (fireFinger < 0 && Vector2.Distance(t.Pos, FireCenter) < FireRadius * 1.15f)
                 {
@@ -143,6 +154,7 @@ namespace IronRequiem
 
             if (!Find(fireFinger, out _)) fireFinger = -1;
             if (!Find(boostFinger, out _)) boostFinger = -1;
+            if (!Find(modeFinger, out _)) modeFinger = -1;
         }
 
         static bool Find(int id, out TouchPoint tp)
@@ -174,7 +186,7 @@ namespace IronRequiem
             }
         }
 
-        static void ReadKeyboardMouse(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost)
+        static void ReadKeyboardMouse(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost, ref bool mode)
         {
             if (Application.isMobilePlatform) return;
             var kb = Keyboard.current;
@@ -185,6 +197,7 @@ namespace IronRequiem
                 if (kb.dKey.isPressed) move.x += 1;
                 if (kb.aKey.isPressed) move.x -= 1;
                 boost |= kb.spaceKey.isPressed;
+                mode |= kb.qKey.isPressed;
             }
             var mouse = Mouse.current;
             if (mouse != null)
@@ -194,7 +207,7 @@ namespace IronRequiem
             }
         }
 
-        static void ReadGamepad(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost)
+        static void ReadGamepad(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost, ref bool mode)
         {
             var pad = Gamepad.current;
             if (pad == null) return;
@@ -202,6 +215,7 @@ namespace IronRequiem
             look += pad.rightStick.ReadValue() * 160f * Time.deltaTime;
             fire |= pad.rightTrigger.isPressed;
             boost |= pad.buttonSouth.isPressed || pad.leftTrigger.isPressed;
+            mode |= pad.buttonNorth.isPressed;
         }
 #else
         static Vector2 lastMouse;
@@ -220,7 +234,7 @@ namespace IronRequiem
             }
         }
 
-        static void ReadKeyboardMouse(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost)
+        static void ReadKeyboardMouse(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost, ref bool mode)
         {
             if (Application.isMobilePlatform) return;
             if (Input.GetKey(KeyCode.W)) move.y += 1;
@@ -228,13 +242,14 @@ namespace IronRequiem
             if (Input.GetKey(KeyCode.D)) move.x += 1;
             if (Input.GetKey(KeyCode.A)) move.x -= 1;
             boost |= Input.GetKey(KeyCode.Space);
+            mode |= Input.GetKey(KeyCode.Q);
             fire |= Input.GetMouseButton(0);
             Vector2 mp = Input.mousePosition;
             if (Input.GetMouseButton(1) && !Input.GetMouseButtonDown(1)) look += (mp - lastMouse) * 0.15f;
             lastMouse = mp;
         }
 
-        static void ReadGamepad(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost)
+        static void ReadGamepad(ref Vector2 move, ref Vector2 look, ref bool fire, ref bool boost, ref bool mode)
         {
             // Legacy Input Manager: keyboard covers editor testing; use the Input System for gamepads.
         }
