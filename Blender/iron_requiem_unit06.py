@@ -26,6 +26,10 @@ from mathutils import Vector, Matrix, Euler
 random.seed(6)
 R = math.radians
 
+# Edge wear (scraped bare steel on sharp edges) only renders in Cycles.
+# Set to 'EEVEE' for faster previews: rust, chips, streaks, grime and dust still show.
+RENDER_ENGINE = 'CYCLES'
+
 # ---------------------------------------------------------------- scene reset
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o, do_unlink=True)
@@ -71,96 +75,177 @@ def mat_plain(name, color, metallic=0.0, rough=0.5, emit=None, emit_strength=0.0
     return m
 
 def mat_worn(name, color, rust=(0.075, 0.032, 0.016), metallic=0.55, rough=0.5,
-             rust_amount=0.5, grime=0.5, bump=0.25):
-    """Painted metal with rust patches, vertical rust streaks, grime and a fine
-    pitted bump. rust_amount 0..1 controls how much rust shows."""
+             rust_amount=0.5, grime=0.5, bump=0.25, edge=1.0, chips=1.0, dust=0.6,
+             bare=(0.42, 0.41, 0.38)):
+    """Battle-worn painted metal, built in layers:
+      paint -> paint chips (dark primer) -> rust patches, drip streaks and rust
+      creeping out of chips/edges/crevices (two-tone rust) -> bare steel scraped on
+      sharp edges -> grime in crevices -> dust on upward faces. Flaky rust bump.
+    rust_amount, grime, edge, chips and dust go 0..1.
+    Edge wear uses the Bevel node (Cycles); crevice grime uses AO (Cycles + EEVEE).
+    In EEVEE the edge layer simply turns off, everything else still works."""
     m, nt, bs = _new_mat(name)
     N, L = nt.nodes, nt.links
-    tc = N.new('ShaderNodeTexCoord'); tc.location = (-1400, 0)
+    X = [-2200]  # running x position so the node tree stays readable
+    def nx(step=220):
+        X[0] += step; return X[0]
 
-    def noise(scale, detail, loc, stretch=(1, 1, 1), rough_=0.6):
-        mp = N.new('ShaderNodeMapping'); mp.location = (loc[0] - 200, loc[1])
+    tc = N.new('ShaderNodeTexCoord'); tc.location = (-2400, 0)
+    geo = N.new('ShaderNodeNewGeometry'); geo.location = (-2400, -400)
+
+    def noise(scale, detail, y, stretch=(1, 1, 1), rough_=0.6, distort=0.0, kind='Noise'):
+        mp = N.new('ShaderNodeMapping'); mp.location = (-2200, y)
         mp.inputs['Scale'].default_value = stretch
         L.new(tc.outputs['Object'], mp.inputs['Vector'])
-        nz = N.new('ShaderNodeTexNoise'); nz.location = loc
+        if kind == 'Voronoi':
+            nz = N.new('ShaderNodeTexVoronoi'); nz.inputs['Scale'].default_value = scale
+            L.new(mp.outputs['Vector'], nz.inputs['Vector']); nz.location = (-2000, y)
+            return nz.outputs['Distance']
+        nz = N.new('ShaderNodeTexNoise'); nz.location = (-2000, y)
         nz.inputs['Scale'].default_value = scale
         nz.inputs['Detail'].default_value = detail
         nz.inputs['Roughness'].default_value = rough_
+        nz.inputs['Distortion'].default_value = distort
         L.new(mp.outputs['Vector'], nz.inputs['Vector'])
-        return nz
+        return nz.outputs['Fac']
 
-    def ramp(src, a, b, loc):
-        r = N.new('ShaderNodeValToRGB'); r.location = loc
-        r.color_ramp.elements[0].position = a
-        r.color_ramp.elements[1].position = b
-        L.new(src, r.inputs['Fac'])
-        return r
+    def remap(src, a, b, y, lo=0.0, hi=1.0, x=-1750):
+        r = N.new('ShaderNodeMapRange'); r.location = (x, y); r.clamp = True
+        r.inputs['From Min'].default_value = a; r.inputs['From Max'].default_value = b
+        r.inputs['To Min'].default_value = lo; r.inputs['To Max'].default_value = hi
+        if isinstance(src, float):
+            r.inputs['Value'].default_value = src
+        else:
+            L.new(src, r.inputs['Value'])
+        return r.outputs['Result']
 
-    lo = 0.68 - 0.12 * rust_amount
-    patches = ramp(noise(4.5, 12, (-1000, 300)).outputs['Fac'], lo, lo + 0.06, (-750, 300))
-    streak = ramp(noise(9.0, 6, (-1000, 0), stretch=(1, 1, 0.1)).outputs['Fac'],
-                  lo + 0.02, lo + 0.18, (-750, 0))
-    mx = N.new('ShaderNodeMath'); mx.operation = 'MAXIMUM'; mx.location = (-480, 200)
-    L.new(patches.outputs['Color'], mx.inputs[0])
-    st = N.new('ShaderNodeMath'); st.operation = 'MULTIPLY'; st.location = (-600, 0)
-    st.inputs[1].default_value = 0.7
-    L.new(streak.outputs['Color'], st.inputs[0]); L.new(st.outputs[0], mx.inputs[1])
-    rust_mask = mx.outputs[0]
+    def math(op, a, b, y, x=-1500):
+        n = N.new('ShaderNodeMath'); n.operation = op; n.location = (x, y); n.use_clamp = True
+        for i, v in enumerate((a, b)):
+            if isinstance(v, (int, float)):
+                n.inputs[i].default_value = v
+            else:
+                L.new(v, n.inputs[i])
+        return n.outputs[0]
 
-    # paint <-> rust
-    mix = N.new('ShaderNodeMix'); mix.data_type = 'RGBA'; mix.location = (-200, 300)
-    L.new(rust_mask, mix.inputs['Factor'])
-    _sock(mix, 'A', 'RGBA').default_value = (*color, 1)
-    _sock(mix, 'B', 'RGBA').default_value = (*rust, 1)
-    # grime: multiply by a darker large-scale noise
-    gr = ramp(noise(7.0, 4, (-1000, -300)).outputs['Fac'], 0.35, 0.75, (-750, -300))
-    gr.color_ramp.elements[0].color = (1 - 0.55 * grime,) * 3 + (1,)
-    gmul = N.new('ShaderNodeMix'); gmul.data_type = 'RGBA'; gmul.blend_type = 'MULTIPLY'
-    gmul.location = (100, 300); gmul.inputs['Factor'].default_value = 1.0
-    L.new(_sock(mix, 'Result', 'RGBA', True), _sock(gmul, 'A', 'RGBA'))
-    L.new(gr.outputs['Color'], _sock(gmul, 'B', 'RGBA'))
-    L.new(_sock(gmul, 'Result', 'RGBA', True), bs.inputs['Base Color'])
+    def mix(fac, a, b, y, x, blend='MIX'):
+        n = N.new('ShaderNodeMix'); n.data_type = 'RGBA'; n.blend_type = blend; n.location = (x, y)
+        for sock, v in ((n.inputs['Factor'], fac), (_sock(n, 'A', 'RGBA'), a), (_sock(n, 'B', 'RGBA'), b)):
+            if isinstance(v, (tuple, list)):
+                sock.default_value = (*v, 1) if len(v) == 3 else v
+            elif isinstance(v, (int, float)):
+                sock.default_value = v
+            else:
+                L.new(v, sock)
+        return _sock(n, 'Result', 'RGBA', True)
 
-    # rust is rough and non-metallic
-    rr = N.new('ShaderNodeMapRange'); rr.location = (100, 0)
-    rr.inputs['To Min'].default_value = rough; rr.inputs['To Max'].default_value = 0.92
-    L.new(rust_mask, rr.inputs['Value']); L.new(rr.outputs[0], bs.inputs['Roughness'])
-    mm = N.new('ShaderNodeMapRange'); mm.location = (100, -250)
-    mm.inputs['To Min'].default_value = metallic; mm.inputs['To Max'].default_value = 0.1
-    L.new(rust_mask, mm.inputs['Value']); L.new(mm.outputs[0], bs.inputs['Metallic'])
+    def fmix(fac, a, b, y, x):
+        n = N.new('ShaderNodeMix'); n.data_type = 'FLOAT'; n.location = (x, y)
+        for sock, v in ((n.inputs['Factor'], fac), (_sock(n, 'A', 'VALUE'), a), (_sock(n, 'B', 'VALUE'), b)):
+            if isinstance(v, (int, float)):
+                sock.default_value = v
+            else:
+                L.new(v, sock)
+        return _sock(n, 'Result', 'VALUE', True)
 
-    # pitting
-    bp = N.new('ShaderNodeBump'); bp.location = (350, -400)
+    # --- masks -------------------------------------------------------------
+    # sharp convex edges: true normal vs a rounded (bevel) normal
+    bev = N.new('ShaderNodeBevel'); bev.location = (-2200, -600); bev.samples = 8
+    bev.inputs['Radius'].default_value = 0.03
+    dot = N.new('ShaderNodeVectorMath'); dot.operation = 'DOT_PRODUCT'; dot.location = (-2000, -600)
+    L.new(bev.outputs['Normal'], dot.inputs[0]); L.new(geo.outputs['Normal'], dot.inputs[1])
+    edge_raw = remap(dot.outputs['Value'], 0.995, 0.93, -600)
+    breakup = noise(14, 8, -800, rough_=0.7)
+    edge_mask = math('MULTIPLY', remap(math('MULTIPLY', edge_raw, remap(breakup, 0.3, 0.65, -800), -700),
+                                       0.15, 0.5, -700), edge, -700, x=-1250)
+    edge_halo = math('MULTIPLY', remap(math('MULTIPLY', edge_raw, remap(breakup, 0.25, 0.7, -900), -900),
+                                       0.05, 0.35, -900), 1.0, -900, x=-1250)
+
+    # crevices (works in EEVEE too)
+    ao = N.new('ShaderNodeAmbientOcclusion'); ao.location = (-2200, -1100); ao.samples = 16
+    ao.inputs['Distance'].default_value = 0.25
+    cavity = remap(ao.outputs['AO'], 0.95, 0.45, -1100)
+
+    # paint chips exposing primer, which rusts
+    chip_n = noise(9, 12, -1300, rough_=0.75, distort=0.4)
+    chip_mask = math('MULTIPLY', remap(chip_n, 0.66 - 0.08 * chips, 0.68 - 0.08 * chips, -1300), chips, -1300)
+
+    # rust patches, drip streaks (stretched along Z), rust bleeding from chips/edges/crevices
+    lo = 0.7 - 0.16 * rust_amount
+    patches = remap(noise(3.5, 14, 300, rough_=0.7, distort=0.25), lo, lo + 0.07, 300)
+    patches2 = remap(noise(11, 10, 150, rough_=0.7), lo + 0.04, lo + 0.1, 150)
+    streak = remap(noise(10.0, 8, 0, stretch=(1, 1, 0.07)), lo - 0.04, lo + 0.2, 0, hi=0.85)
+    streak = math('MULTIPLY', streak, remap(noise(2.0, 2, -150), 0.4, 0.6, -150), 0, x=-1500)
+    bleed = math('MAXIMUM', math('MULTIPLY', edge_halo, 0.8, -900, x=-1100),
+                 math('MULTIPLY', cavity, 0.75 * rust_amount + 0.2, -1100, x=-1100), -1000, x=-950)
+    bleed = math('MAXIMUM', bleed, math('MULTIPLY', chip_mask, 0.9, -1300, x=-1100), -1000, x=-800)
+    rust_mask = math('MAXIMUM', math('MAXIMUM', patches, patches2, 250, x=-1300),
+                     math('MAXIMUM', streak, bleed, 0, x=-650), 150, x=-500)
+
+    # --- colour ------------------------------------------------------------
+    tone = noise(6, 6, 500)
+    paint = mix(remap(tone, 0.35, 0.7, 500), color, tuple(c * 0.7 for c in color), 500, -1250)  # faded/blotchy paint
+    primer = (rust[0] * 0.7, rust[1] * 0.75, rust[2] * 0.8)
+    paint = mix(chip_mask, paint, primer, 450, -1000)
+    rust_col = mix(remap(noise(16, 10, 700, rough_=0.7), 0.35, 0.65, 700), rust,
+                   (min(1, rust[0] * 1.9), rust[1] * 1.35, rust[2] * 1.0), 700, -1000)  # dark + orange rust
+    col = mix(rust_mask, paint, rust_col, 400, -350)
+    col = mix(edge_mask, col, bare, 400, -150)
+    col = mix(math('MULTIPLY', cavity, grime, -1100, x=-350), col, tuple(c * 0.15 for c in color), 350, 50,
+              blend='MULTIPLY')
+    sep = N.new('ShaderNodeSeparateXYZ'); sep.location = (-2000, -1500)
+    L.new(geo.outputs['Normal'], sep.inputs[0])
+    dust_mask = math('MULTIPLY', remap(sep.outputs['Z'], 0.55, 0.95, -1500),
+                     remap(noise(5, 6, -1650), 0.4, 0.7, -1650), -1550, x=-1250)
+    dust_mask = math('MULTIPLY', dust_mask, dust * 0.7, -1550, x=-1050)
+    col = mix(dust_mask, col, (0.16, 0.145, 0.12), 300, 250)
+    L.new(col, bs.inputs['Base Color'])
+
+    # --- surface response --------------------------------------------------
+    r = fmix(rust_mask, rough, 0.88, -100, 250)
+    r = fmix(edge_mask, r, 0.28, -100, 400)
+    r = fmix(dust_mask, r, 0.95, -100, 550)
+    L.new(r, bs.inputs['Roughness'])
+    mt = fmix(rust_mask, metallic, 0.05, -250, 250)
+    mt = fmix(edge_mask, mt, 1.0, -250, 400)
+    mt = fmix(dust_mask, mt, 0.0, -250, 550)
+    L.new(mt, bs.inputs['Metallic'])
+
+    # flaky rust + pitting + chipped paint step
+    height = math('ADD', math('MULTIPLY', rust_mask, noise(40, 10, -1800, rough_=0.8), -1800, x=-1000),
+                  math('MULTIPLY', noise(70, 6, -1950), 0.25, -1950, x=-1000), -1850, x=-800)
+    height = math('SUBTRACT', height, math('MULTIPLY', chip_mask, 0.3, -1300, x=-800), -1850, x=-600)
+    bp = N.new('ShaderNodeBump'); bp.location = (350, -500)
     bp.inputs['Strength'].default_value = bump
-    bp.inputs['Distance'].default_value = 0.02
-    L.new(noise(28.0, 8, (100, -550)).outputs['Fac'], bp.inputs['Height'])
-    L.new(bp.outputs['Normal'], bs.inputs['Normal'])
+    bp.inputs['Distance'].default_value = 0.03
+    L.new(height, bp.inputs['Height']); L.new(bp.outputs['Normal'], bs.inputs['Normal'])
     m.diffuse_color = (*color, 1)
     return m
 
 M = {
-    'armor':  mat_worn('01 | worn olive armour', (0.07, 0.075, 0.058), rust_amount=0.55),
-    'armor2': mat_worn('02 | darker olive plates', (0.05, 0.054, 0.044), rust_amount=0.7),
+    'armor':  mat_worn('01 | worn olive armour', (0.07, 0.075, 0.058), rust_amount=0.45, grime=0.8, bump=0.4),
+    'armor2': mat_worn('02 | darker olive plates', (0.05, 0.054, 0.044), rust_amount=0.6, grime=0.8, bump=0.45),
     'gun':    mat_worn('03 | gunmetal', (0.045, 0.05, 0.05), metallic=0.85, rough=0.35,
-                       rust_amount=0.25, grime=0.3),
+                       rust_amount=0.45, grime=0.6),
     'steel':  mat_worn('04 | bare steel', (0.3, 0.3, 0.28), metallic=0.95, rough=0.3,
-                       rust_amount=0.2, grime=0.4, bump=0.1),
+                       rust_amount=0.35, grime=0.6, bump=0.15, chips=0.0),
     'tread':  mat_worn('05 | tread steel', (0.06, 0.062, 0.058), metallic=0.8, rough=0.5,
-                       rust_amount=0.6),
-    'rivet':  mat_plain('06 | rivet heads', (0.11, 0.1, 0.085), 0.8, 0.45),
+                       rust_amount=0.85, grime=0.9, chips=0.0, dust=1.0),
+    'rivet':  mat_worn('06 | rivet heads', (0.09, 0.07, 0.05), metallic=0.7, rough=0.5, rust_amount=1.0,
+                       grime=0.5, edge=0.0, chips=0.0, dust=0.2),
     'glass':  mat_plain('07 | optics', (0.01, 0.02, 0.02), 0.2, 0.08),
     'red':    mat_plain('08 | warhead tips', (0.5, 0.02, 0.02), 0.2, 0.25,
                         emit=(1.0, 0.05, 0.02), emit_strength=1.5),
     'black':  mat_plain('09 | tube interior', (0.006, 0.006, 0.006), 0.2, 0.7),
     'paint':  mat_worn('10 | stencil paint', (0.75, 0.74, 0.68), metallic=0.0, rough=0.7,
-                       rust=(0.2, 0.19, 0.17), rust_amount=0.5, grime=0.6, bump=0.05),
+                       rust=(0.2, 0.19, 0.17), rust_amount=0.5, grime=0.6, bump=0.05, edge=0.0, dust=0.3),
     'orange': mat_plain('11 | hazard orange', (0.7, 0.2, 0.04), 0.3, 0.45),
     'glow':   mat_plain('12 | engine heat', (0.2, 0.05, 0.01), 0.0, 0.5,
                         emit=(1.0, 0.35, 0.08), emit_strength=6.0),
     'ground': mat_worn('ground | cracked concrete', (0.065, 0.062, 0.058), rust=(0.03, 0.028, 0.026),
-                       metallic=0.0, rough=0.9, rust_amount=0.6, grime=0.8, bump=0.6),
+                       metallic=0.0, rough=0.9, rust_amount=0.6, grime=0.8, bump=0.6, edge=0.0, chips=0.0, dust=0.0),
     'ruin':   mat_worn('ruin | dusty concrete', (0.09, 0.09, 0.09), rust=(0.05, 0.048, 0.045),
-                       metallic=0.0, rough=0.95, rust_amount=0.4, grime=0.7, bump=0.4),
+                       metallic=0.0, rough=0.95, rust_amount=0.4, grime=0.7, bump=0.4, edge=0.0, chips=0.0, dust=0.5),
 }
 
 # ---------------------------------------------------------------- geometry helpers
@@ -709,7 +794,19 @@ world.color = (0.32, 0.32, 0.33)
 
 # ---------------------------------------------------------------- render settings
 engines = {i.identifier for i in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items}
-scene.render.engine = next(e for e in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE', 'CYCLES') if e in engines)
+if RENDER_ENGINE == 'CYCLES':
+    scene.render.engine = 'CYCLES'
+    scene.cycles.samples = 128; scene.cycles.use_denoising = True
+    scene.cycles.preview_samples = 32; scene.cycles.use_preview_denoising = True
+    try:  # use the GPU when one is configured in Preferences > System
+        prefs = bpy.context.preferences.addons['cycles'].preferences
+        prefs.refresh_devices()
+        if any(d.use for d in prefs.devices if d.type != 'CPU'):
+            scene.cycles.device = 'GPU'
+    except Exception:
+        pass
+else:
+    scene.render.engine = next(e for e in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE', 'CYCLES') if e in engines)
 scene.render.resolution_x, scene.render.resolution_y = 1600, 1100
 scene.view_settings.view_transform = 'AgX' if 'AgX' in [
     i.identifier for i in scene.view_settings.bl_rna.properties['view_transform'].enum_items] else 'Filmic'
@@ -722,6 +819,6 @@ scene.frame_set(72)
 if bpy.context.screen:
     for area in bpy.context.screen.areas:
         if area.type == 'VIEW_3D':
-            area.spaces.active.shading.type = 'MATERIAL'
+            area.spaces.active.shading.type = 'RENDERED' if RENDER_ENGINE == 'CYCLES' else 'MATERIAL'
 print('IRON REQUIEM v2 built: %d objects. Frames 1-24 wheels, 24-48 transform, 48-72 walker.'
       % len(bpy.data.objects))
